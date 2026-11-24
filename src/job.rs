@@ -387,6 +387,30 @@ fn keep_sound(j: &mut Job) -> usize {
     gone
 }
 
+/// The queue file's jobs for showing only (the command line's `queue`, F16): parsed, and what the
+/// window would not take back (`sound_job`, `keep_sound`) left out and counted in `dropped`. Unlike
+/// `load`, nothing is renamed aside, no state is changed (a job saved as running stays so) and no
+/// id is handed out: the file is the window's, and this never writes it. Err: it does not parse.
+pub fn read_only(bytes: &[u8]) -> Result<Saved, String> {
+    let mut s: Saved = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let mut dropped = 0;
+    s.jobs.retain(|j| {
+        let ok = sound_job(j);
+        if !ok {
+            dropped += j.items.len().max(1);
+        }
+        ok
+    });
+    for j in &mut s.jobs {
+        dropped += keep_sound(j);
+    }
+    s.dropped = dropped;
+    // Finished jobs are not unfinished work, as `load` has it (a file the window wrote holds
+    // none; one planted there may).
+    s.jobs.retain(|j| !j.state.finished());
+    Ok(s)
+}
+
 pub enum Loaded {
     /// No queue (nothing unfinished last time).
     Nothing,

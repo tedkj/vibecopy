@@ -17,6 +17,13 @@ doctest = false
 name = "vibecopy"
 path = "src/main.rs"
 
+# VibeCopy-cli.exe, the command line for scripts and AI agents: a console program beside the
+# window's exe that previews a copy and reads the window's queue, and never copies, moves or
+# deletes anything (src/companion.rs). tests/pe.rs checks it is the one other bin.
+[[bin]]
+name = "vibecopy-cli"
+path = "src/bin/vibecopy-cli.rs"
+
 [features]
 # Startup hooks for measurements and live checks (VIBECOPY_DEV_*). Never in a shipped build.
 dev-hooks = []
@@ -65,6 +72,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_RestartManager",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    # The command line's shared files (src/cli_core.rs, cli_guard.rs): Windows' table of this
+    # logon session's connections (NetUseEnum, local, no packet), and files made and renamed
+    # inside a folder held open (NtCreateFile, NtSetInformationFile, IO_STATUS_BLOCK).
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_System_IO",
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
 ] }
 
 [build-dependencies]

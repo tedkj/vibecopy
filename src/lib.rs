@@ -3,7 +3,10 @@
 
 pub mod check;
 pub mod cli;
+pub mod cli_core;
+pub mod cli_guard;
 pub mod clipboard;
+pub mod companion;
 pub mod conflict;
 pub mod controller;
 pub mod copy;
