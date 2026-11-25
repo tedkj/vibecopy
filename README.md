@@ -48,19 +48,55 @@ advice.
 
 | Command | What it does |
 |---|---|
-| `plan <source>... --to <folder> [--if-exists ask\|skip\|keep-both\|overwrite\|overwrite-older] [--verify] [--exclude <pattern>]... [--limit N] [--max <time>]` | What copying would do, without copying anything: each file and folder as a row (new, replace, keep both, skip, ask, blocked, unreadable), the files that would replace one already there first, how much would be written and whether it fits. The plan is saved under an id in VibeCopy's own data folder for a later version's `apply` |
+| `plan <source>... --to <folder> [--move] [--if-exists ask\|skip\|keep-both\|overwrite\|overwrite-older] [--verify\|--no-verify] [--exclude <pattern>]... [--limit N] [--max <time>]` | What copying (or moving) would do, without changing anything: each file and folder as a row (new, replace, keep both, skip, ask, blocked, unreadable), the files that would replace one already there first, how much would be written and whether it fits. The plan is saved under an id in VibeCopy's own data folder |
+| `apply <plan id> [--move] [--verify] [--limit N] [--max <time>]` | Carries out that plan, once, exactly as planned: each row done as the plan says, or not at all (`changed`) when its source or target is no longer what the plan saw. Answers with the run's id |
+| `start apply <plan id>` / `start resume <run>`, `status <run>`, `stop <run>`, `runs` | The same in the background, for a copy that outlasts a caller's timeout: progress (rows, bytes, the file being copied), a stop that pauses inside the file, the list of runs |
+| `resume <run or plan id> [--move] [--retry-failed]` | Carries on with a run that was paused (its time limit, a stop), cut short (a kill, the PC off) or stopped by a destination that went |
+| `discard <run>` | Ends a paused or cut-short run: its temporary files go, what it copied stays |
+| `undo <run>` | Takes a copy run back: deletes exactly the files and folders that run made, each only if it is still as made |
+| `history [<run>]` | The command line's copy runs, newest first; with an id, its rows |
 | `queue [--limit N]` | The window's unfinished jobs, read only from its queue file |
 | `help`, `version` | Every command, option, default, example and result field; the app, its version, the contract version (2) and `elevated` |
 
-It only looks. It never copies, moves, deletes or makes anything, not even the destination folder
-(copying, moving, pausing and resuming are in the window for now); `plan` writes only its own plan
-file (`plans\<id>.json` in `%LOCALAPPDATA%\com.tedkj.vibecopy`, removed after 30 days), and `queue`
-reads the window's queue without repairing, renaming or locking it. A file already at the
-destination is never decided for you: with `--if-exists ask` (the default) the plan says it is not
-`ready` until you pick a rule.
+Copying is two steps on purpose. `plan` changes nothing and says exactly what would happen; a file
+already at the destination is never decided for you: with `--if-exists ask` (the default) the plan
+is not `ready` until you pick a rule, and `apply` refuses such a question (`needs_window`: it is
+the window's). `apply` takes only a plan id and trusts nothing in the plan file: the destination and
+every source are judged and walked again and must be the very folders and files the plan saw (by
+identity, not by name), the free space is measured again, and each row is checked right before it is
+done (the source file's identity, size and time; the target absent as it was, or, for a replace,
+the very same file, held open with no write sharing while it is compared and replaced in one step,
+and proved replaced afterwards). Each row's action is decided again from the plan's rule and the
+facts the plan recorded and must be the plan's (a replace only under `overwrite` or
+`overwrite-older`); the plan's mode, rule, verify, sources and destination are bound by a digest
+kept in the plan file, in apply's mark and in the run's record (an edited plan is `plan_damaged`, an
+edited run record `run_damaged`). A plan is applied once and expires after 30 days. A move is
+carried out only when `apply` (and `resume`) is given `--move` again: the dangerous mode is never
+taken from a file alone (`mode_mismatch`). `--move` deletes each original only after its copy is in
+place and checked (verify is on for moves unless `--no-verify`), and only while the original is
+still exactly the file its copy read (identity, size, modified and change time; after a resume,
+hashed again against the copy); it never moves by a rename: always copy, check, then delete. `undo` is for copies only: a move's way back is another move, and a replaced file is
+gone, so a run that moved or whose plan could replace is not undone here.
 
-It contacts no other machine itself. A source or destination on a mapped network drive, or on a
-share whose server has a drive letter mapped to it, is read as any folder is (network traffic to
+Everything at the destination is made by handle, never by a path again and never through a link: a
+junction or symbolic link met there is `blocked`, a name a Windows path cannot hold (a reserved
+device name like `CON`, a trailing dot or space) is `bad_name`, never "fixed up". Each file is copied
+into a temporary file made new beside its target (its name written to the run's journal first),
+with its alternate data streams (the Mark of the Web among them), extended attributes, attributes and
+modified time as the window's copy carries them (compression and sparseness are not carried; a file
+whose extended attributes cannot be carried over is noted `ea_not_copied`, and in a move keeps its
+original), then renamed into place; a file that changes while it is read is
+`changed_while_reading`. A kill at any moment leaves at most temporary files the journal names, and
+the next `resume`, `discard` or `undo` removes them (only names exactly of that run's pattern; one no
+journal line names is counted `temps_unlisted` and removed only when it was made in the run's own
+time). `undo` removes only files the plan says were not there and that this run recorded making. Two runs never write into one folder at once
+(`busy`). Files kept online only (OneDrive) and encrypted files are not copied by the command line
+(`online_only`, `encrypted`); the window copies them. `apply` copies only between this PC's own
+disks: a source or destination on a network share or mapped drive is `needs_window` (`plan` still
+previews it).
+
+It contacts no other machine itself. `plan` reads a source or destination on a mapped network
+drive, or on a share whose server has a drive letter mapped to it, as any folder (network traffic to
 that server only); any other `\\server\share` path is refused before anything opens it
 (`unknown_server`), and so is every device spelling. Links and junctions inside a source are listed
 and never followed; a source or destination that is a link, or reached through one, is refused
@@ -68,16 +104,16 @@ and never followed; a source or destination that is a link, or reached through o
 Windows, Program Files, a Startup folder or VibeCopy's own folders is refused, judged by the
 folders themselves (a junction or another spelling of the same folder included). A destination that
 holds VibeCopy's own folders (`C:\`, your profile folder) is fine: a row that would land in them is
-skipped. Files kept online
-only (OneDrive) are listed but never opened; a folder kept online only is not looked into. The look
-stops at `--max` (110 s by default), after 200 000 items or 256 folder levels: then the answer is
-`partial`, exact for what it found, and the plan is not saved. `--exclude` patterns are matched while
-each folder is listed, under that same limit, and an excluded folder is never looked into. More than
-10 000 files that would be replaced: the first 10 000 are listed and the plan is not ready. The plan
-file goes only into VibeCopy's own `plans` folder, opened as itself: if that folder (or the data
-folder) is a link, nothing is saved. Alternate data streams travel with a copy but are not counted in
-the sizes (`streams_not_counted`). File names are only ever row paths, exact; the summary never names
-a file.
+skipped. The look stops at `--max` (110 s by default), after 200 000 items or 256 folder levels:
+then the answer is `partial`, exact for what it found, and the plan is not saved. `--exclude`
+patterns are matched while each folder is listed, and an excluded folder is never looked into.
+More than 10 000 files that would be replaced: the first 10 000 are listed and the plan is not ready.
+`apply` and `resume` stop between two files at `--max` (a file once begun is finished) (110 s by default, up to 10 minutes; under
+`start`, up to a day): the run is then paused and `resume` carries on. File names are only ever row
+paths, exact; the summary never names a file. The window's queue and the command line's runs are
+two separate queues: neither sees, pauses or resumes the other's. The window's own start line
+(`VibeCopy.exe --to <folder> <files>`, used by Send To) still queues and starts a job in the window
+at once with the rule last picked there; scripts and agents use `plan` and `apply`.
 
 A real run, trimmed where it says `...` (the scratch folder it ran in shown as `C:\Work`):
 
@@ -129,10 +165,48 @@ A real run, trimmed where it says `...` (the scratch folder it ran in shown as `
 }
 ```
 
+And an `apply` of a plan, trimmed the same way:
+
+```text
+> VibeCopy-cli.exe apply 001795601438367-40980 --limit 3
+{
+  "app": "vibecopy",
+  ...
+  "command": "apply",
+  "ok": true,
+  "result": {
+    "summary": "3 files copied (2.9 KB), 1 folder made.",
+    "run": "20261125-111038-2770",
+    "plan": "001795601438367-40980",
+    "state": "done",
+    "mode": "copy",
+    "verify": false,
+    "dest": "C:\\Work\\dest",
+    "counts": { "rows": 5, "done": 5, "copied": 3, "replaced": 0, "made": 1, "merged": 1, "moved": 0, "source_kept": 0, "skipped": 0, "not_done": 0, "changed": 0, "left": 0 },
+    "bytes": { "written": 3005, "to_write": 3005 },
+    "temps_removed": 0,
+    "temps_left": 0,
+    "items": [
+      { "path": "Photos", "action": "merge", "kind": "folder", "result": "done" },
+      { "path": "Photos\\2026", "action": "make", "kind": "folder", "result": "done" },
+      { "path": "Photos\\2026\\a.jpg", "action": "copy", "kind": "file", "result": "done" }
+    ],
+    "items_total": 5,
+    "more": true,
+    "undo": "20261125-111038-2770",
+    "undo_why": null
+  }
+}
+```
+
 ## What it touches on your PC
 
 - Its settings in `%APPDATA%\com.tedkj.vibecopy` and the queue (while anything in it is
-  unfinished) in `%LOCALAPPDATA%\com.tedkj.vibecopy`; the command line's plans in `plans` there.
+  unfinished) in `%LOCALAPPDATA%\com.tedkj.vibecopy`; the command line's plans in `plans` there,
+  its copy runs (each run's record and journal, kept 90 days after it ends) in `copies`, and its
+  background runs' files in `runs`.
+- What you copy with the command line: only at the destination a plan names, only what that plan
+  says (and with `--move`, the originals it checked).
 - The installer adds a Start menu shortcut and a VibeCopy entry in Explorer's Send to menu.
   Uninstalling removes the app, its command line and both shortcuts; your settings stay, so a reinstall finds them.
 

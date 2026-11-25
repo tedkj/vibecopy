@@ -110,9 +110,15 @@ fn open_for_hash(path: &Path, from_disk: bool) -> io::Result<std::fs::File> {
 /// copy's side, `open_for_hash`). `Ok(None)`: stopped by the brakes (pause or cancel) before
 /// the end. `read` hears the bytes read so far.
 pub fn hash_file(path: &Path, from_disk: bool, ctl: &Control, read: &dyn Fn(u64)) -> io::Result<Option<Digest>> {
+    hash_open(open_for_hash(path, from_disk)?, ctl, read)
+}
+
+/// `hash_file`'s stream over a file already opened (the command line's copies hand it a handle
+/// they opened again from the one they copied through, past the cache where `hash_file` would go
+/// past it): the same chunks, the same brakes, the same digest.
+pub fn hash_open(mut f: std::fs::File, ctl: &Control, read: &dyn Fn(u64)) -> io::Result<Option<Digest>> {
     // Reads past the cache go in sector multiples into a page-aligned buffer (`Aligned`, CHUNK);
     // only the last one comes back short.
-    let mut f = open_for_hash(path, from_disk)?;
     let mut h = Hasher::new()?;
     let mut buf = Aligned::new(CHUNK);
     let mut total = 0u64;

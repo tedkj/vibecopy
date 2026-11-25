@@ -23,6 +23,8 @@
 
 use crate::cli_core::{self as core, Call, Failure, J};
 use crate::cli_guard::{self as guard, Checked, Places, Probe, Protected, Refusal};
+use crate::cli_runs as runs;
+use crate::companion_write as cw;
 use crate::conflict::{self, Action, Meta, Policy};
 use crate::copy::{Control, Copied, Opts, Stat, Step};
 use crate::disk::{Disk, Entry, Kind};
@@ -38,7 +40,7 @@ use std::time::{Duration, Instant};
 
 /// The envelope's `app`, and the `app` a plan file says it is from.
 pub const APP_NAME: &str = "vibecopy";
-const INTERNAL: &str = "Something went wrong inside VibeCopy; this is a bug.";
+pub(crate) const INTERNAL: &str = "Something went wrong inside VibeCopy; this is a bug.";
 
 /// The most sources one plan takes.
 pub const MAX_SOURCES: usize = 1000;
@@ -58,8 +60,9 @@ pub const QUEUE_CAP: u64 = 64 << 20;
 pub const QUEUE_SOURCES: usize = 20;
 /// Plans older than this many days are removed (only the companion's own plan files).
 pub const PLAN_DAYS: u64 = 30;
-/// The plan file's format.
-pub const PLAN_FORMAT: u32 = 1;
+/// The plan file's format (2: the destination's identity, each row's source identity, the mode;
+/// apply takes only this one).
+pub const PLAN_FORMAT: u32 = 2;
 
 /// FILE_ATTRIBUTE_OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS: a cloud file's placeholder (or an
 /// archived file) whose open or read fetches it from elsewhere.
@@ -73,25 +76,28 @@ const SOURCE: core::Arg = core::Arg { name: "source", ty: core::Type::Path, requ
 
 const PLAN: core::Cmd = core::Cmd {
     name: "plan",
-    purpose: "Work out what copying files and folders into a folder would do, without copying anything: which files would be new, which would replace a file already there or sit beside it, which are skipped, how much would be written and whether it fits. The plan is saved under an id in VibeCopy's own data folder (a later version's apply will carry out exactly that plan; this version cannot). Nothing is made at the destination, not even the folder.",
+    purpose: "Work out what copying (or moving) files and folders into a folder would do, without changing anything: which files would be new, which would replace a file already there or sit beside it, which are skipped, how much would be written and whether it fits. The plan is saved under an id in VibeCopy's own data folder; apply carries out exactly that plan, once. Nothing is made at the destination, not even the folder.",
     args: &[SOURCE],
     options: &[
         core::Opt::value("--to", core::Type::Path, core::Def::None, "Required: the folder they would be copied into. It must exist (the command line never makes it)."),
-        core::Opt::flag("--verify", "The copy would read every file back and compare it (SHA-256 of both sides), as the window's Verify. Only recorded in the plan here."),
+        core::Opt::flag("--move", "Plan a move: apply deletes each original once its copy is in place and checked (verify is on unless --no-verify). Never on one drive by a rename: always copy, check, then delete."),
+        core::Opt::flag("--verify", "Apply reads every file back and compares it (SHA-256 of both sides), as the window's Verify. On by default for --move."),
+        core::Opt::flag("--no-verify", "With --move: check each copy by size and time only before its original is deleted."),
         core::Opt::value("--if-exists", core::Type::Words(IF_EXISTS), core::Def::Text("ask"), "What a file already at the destination gets: ask (decided by nobody: the plan is not ready until a rule is chosen), skip, keep-both (the copy goes beside it as \"name (2).ext\"), overwrite (replaced, even by an older file), overwrite-older (replaced only when the one there is older; else skipped)."),
         core::Opt { name: "--exclude", kind: core::Kind::Repeat(MAX_EXCLUDES), ty: core::Type::Text("pattern"), default: core::Def::None, meaning: "Leave out what matches (up to 32, each up to 260 characters): * is any run of characters within a name, ? one character, ** any run across folders; letters case-blind. A pattern without \\ is matched against each name (node_modules, *.tmp), one with \\ against the whole path below the destination (Photos\\raw\\**). An excluded folder is not looked into." },
         core::limit(1, 5000, 200, "How many rows are listed. Rows that replace a file come first and are listed whatever this says (up to 10 000)."),
         core::Opt::value("--max", core::Type::Duration { min_ms: 1000, max_ms: 600_000 }, core::Def::Text("110s"), "How long the look may take before it stops with what it found so far (error partial; such a plan is not saved)."),
     ],
-    examples: &["plan D:\\Photos\\2026 --to E:\\Backup", "plan D:\\Photos\\2026 D:\\Docs\\taxes.pdf --to E:\\Backup --if-exists skip --verify", "plan C:\\Work\\site --to E:\\Archive --exclude node_modules --exclude *.tmp --limit 50 --out plan.json"],
-    result: "summary, id (the plan's id; null when not saved), file (the plan file), ready (true when nothing is left to decide and it fits), refusals [ word ], sources [ path ], dest, verify, if_exists, counts { files, folders, bytes, copy, replace, replace_over_newer, keep_both, twins (keep_both rows kept beside another file of this same copy with the same name), skip, own_folder (rows that would land in VibeCopy's own folders: skipped), ask, blocked, unreadable, unknown, not_checked, links, online_only, excluded, make, merge }, bytes { to_write, replaced, online_only }, streams_not_counted (always true: alternate data streams travel with a copy but their sizes are not in bytes), free_bytes (null: not known), enough_space (null: not known), walk { complete, cut, elapsed_ms, items }, items [ { action, kind, source, path, size, modified, there_size, there_modified, to, note, lossy } ], items_total, more, replace_cut. path is the row's place below the destination (and below its source's own folder), exact; source is its source's index in sources; to only for keep_both (the name it would get); there_size and there_modified only where a file is already there.",
+    examples: &["plan D:\\Photos\\2026 --to E:\\Backup", "plan D:\\Photos\\2026 D:\\Docs\\taxes.pdf --to E:\\Backup --if-exists skip --verify", "plan C:\\Renders\\final --to E:\\Archive --move --if-exists keep-both", "plan C:\\Work\\site --to E:\\Archive --exclude node_modules --exclude *.tmp --limit 50 --out plan.json"],
+    result: "summary, id (the plan's id; null when not saved), file (the plan file), ready (true when nothing is left to decide and it fits), refusals [ word ], sources [ path ], dest, mode (copy or move), verify, if_exists, counts { files, folders, bytes, copy, replace, replace_over_newer, keep_both, twins (keep_both rows kept beside another file of this same copy with the same name), skip, own_folder (rows that would land in VibeCopy's own folders: skipped), ask, blocked, unreadable, unknown, not_checked, links, online_only, excluded, make, merge }, bytes { to_write, replaced, online_only }, streams_not_counted (always true: alternate data streams travel with a copy but their sizes are not in bytes), free_bytes (null: not known), enough_space (null: not known), walk { complete, cut, elapsed_ms, items }, items [ { action, kind, source, path, size, modified, there_size, there_modified, to, note, lossy } ], items_total, more, replace_cut. path is the row's place below the destination (and below its source's own folder), exact; source is its source's index in sources; to only for keep_both (the name it would get); there_size and there_modified only where a file is already there.",
     notes: &[
         "Rows come in this order: replace (those over a newer file first: note there_newer), ask, blocked, unknown, unreadable, keep_both, skip, copy, make and merge, not_checked; within each, in the walk's order. --limit never cuts a replace row (above 10 000 of them the rest is counted in replace_cut).",
-        "Refused before anything is listed: a destination inside a source or the same folder as one (inside_source, judged by the folders themselves, a junction or another name for the same folder included), a source whose own folder is the destination (same_folder: the copy would land on itself), a destination inside VibeCopy's own folders (own_folder; one that holds them is taken, see below), or inside Windows, Program Files or a Startup folder (system_folder). Moving is not in the command line.",
-        "A file kept online only (OneDrive and other cloud folders) is never opened: it is listed with note online_only, and copying it would download it (bytes.online_only). A folder kept online only is not looked into (action unreadable, note online_only), so the plan is not ready (not_walked).",
+        "Refused before anything is listed: a destination inside a source or the same folder as one (inside_source, judged by the folders themselves, a junction or another name for the same folder included), a source whose own folder is the destination (same_folder: the copy would land on itself), a destination inside VibeCopy's own folders (own_folder; one that holds them is taken, see below), or inside Windows, Program Files or a Startup folder (system_folder); for --move, a source inside VibeCopy's own folders or a system folder (own_folder, system_folder).",
+        "A file kept online only (OneDrive and other cloud folders) is never opened: it is listed with note online_only, and copying it would download it (bytes.online_only); apply does not copy it (not_done, online_only: VibeCopy's window copies it). A folder kept online only is not looked into (action unreadable, note online_only), so the plan is not ready (not_walked).",
         "A destination that holds VibeCopy's own folders (C:\\, a profile folder) is taken; a row whose target would land in them is skipped (note own_folder) with everything in it. The plan file goes into VibeCopy's own plans folder, opened as itself and held: when that folder, its data folder or a folder on the way is a link, nothing is saved (refused, state own_folder_link, said first in refusals). More than 10 000 rows that replace a file: the first 10 000 are listed, replace_cut counts the rest and the plan is not ready (replace_rows_cut).",
         "--exclude patterns are matched while each folder is listed, under --max: an excluded folder is never looked into. All patterns together may hold at most 64 words of 64 positions (32 patterns of up to 127 characters, fewer longer ones); more is refused before anything is looked at (pattern_too_costly).",
         "The look stops at --max, after 200 000 items or 256 folder levels below a source: error partial with state time_limit, too_many or too_deep, the result exact for what was found, folders not looked into marked not_walked, rows not judged marked not_checked, and the plan not saved.",
+        "The plan binds: each row keeps its answer, its source's identity (volume serial and file id), size and time, and what its target looked like (absent, or a file's identity, size and time); the plan keeps the destination's and each source's identity and the destination's drive. apply carries out exactly that, and only that.",
     ],
     values: &[
         ("action", &["copy", "replace", "keep_both", "skip", "ask", "blocked", "unreadable", "unknown", "not_checked", "make", "merge"]),
@@ -99,7 +105,106 @@ const PLAN: core::Cmd = core::Cmd {
         ("note", &["there_newer", "twin", "same_file", "already_there", "newer_there", "same_age", "link", "in_the_way", "folder_blocked", "own_folder", "online_only", "bad_name", "access_denied", "cannot_read", "link_now", "not_walked", "too_deep"]),
         ("refusals", &["own_folder_link", "conflicts", "not_enough_space", "space_unknown", "not_walked", "blocked", "targets_unknown", "replace_rows_cut"]),
         ("cut", &["time_limit", "too_many", "too_deep"]),
+        ("mode", &["copy", "move"]),
     ],
+    not_together: &[&["--verify", "--no-verify"]],
+    needs: &[("--no-verify", "--move")],
+    ..core::Cmd::EMPTY
+};
+
+/// The rows' outcomes and reasons an apply, a resume and history give.
+const ROW_VALUES: &[(&str, &[&str])] = &[
+    ("result", &["done", "not_done", "left", "skipped"]),
+    ("reason", &["changed", "changed_while_reading", "blocked", "bad_name", "online_only", "encrypted", "unreadable", "in_use", "denied", "disk_full", "verify_failed", "folder_not_done", "io"]),
+    ("note", &["ea_not_copied", "changed", "copy_changed", "in_use", "not_verified"]),
+    ("state", RUN_STATES_SHOWN),
+];
+
+/// The run states `history` and the results show.
+const RUN_STATES_SHOWN: &[&str] = &["running", "paused", "partial", "done", "discarded", "undone", "partly_undone", "interrupted"];
+
+const RUN_RESULT: &str = "summary, run (the run's id: for resume, discard, undo and history), plan, state (done: every row done or skipped; partial: rows not done, nothing left; paused: rows left, resume carries on), mode, verify, dest, counts { rows, done, copied, replaced, made, merged, moved (originals deleted), source_kept (moves whose copy is in place and whose original was kept: it changed, or could not be deleted), skipped, not_done, changed (not done because the source or the target is not what the plan saw), left (still to do) }, bytes { written, to_write }, temps_removed and temps_left (temporary files of a killed attempt removed before the rows, and left because they could not be proved this run's own), items [ { path, action, kind, result, reason, to, source_deleted, lossy } ] (rows not done first, then rows left, then rows done), items_total, more, undo (the run id when undo can take it back, else null), undo_why (move_run, overwrite_rule or null). error.code partial (exit 1, result kept) when rows were not done (state rows_not_done) or the run stopped before its rows were done (time_limit, stopped).";
+
+const APPLY: core::Cmd = core::Cmd {
+    name: "apply",
+    purpose: "Carry out a saved plan, once: every source and the destination judged and walked again and compared with the plan by identity, then each row done exactly as planned or not at all (changed). A big copy: start apply runs it in the background.",
+    args: &[core::Arg { name: "plan id", ty: core::Type::Text("plan id"), required: true, many: false, meaning: "The id plan printed (15 digits, a dash, 5 digits). Plans are read from VibeCopy's own plans folder only, while they are at most 30 days old." }],
+    options: &[
+        core::Opt::flag("--move", "Required for a plan that moves (and refused for one that copies): the dangerous mode is said again on apply's own line, never taken from the plan file alone."),
+        core::Opt::flag("--verify", "Read every file back and compare it (SHA-256), whatever the plan says."),
+        core::limit(0, 10_000, cw::ITEMS_LIMIT as u64, "How many rows items lists (rows not done first)."),
+        core::Opt::value("--max", core::Type::Duration { min_ms: 1000, max_ms: 86_400_000 }, core::Def::Text("110s"), "How long it may run before it stops between two files (error partial, state time_limit; the run is paused: resume carries on). At most 10m in the foreground, 24h under start."),
+    ],
+    examples: &["apply 001795410101797-63196", "apply 001795410101797-63196 --verify --limit 20"],
+    result: RUN_RESULT,
+    notes: &[
+        "Refused, nothing changed: not_found (no such plan), old_plan (made by an earlier version), expired (older than 30 days), done (applied already: detail names its run), needs_window (a row asks a person: --if-exists ask with files there; or the destination or a source is on a network share or a mapped drive: the command line copies only between this PC's own disks), not_ready (blocked, unknown or unwalked rows), changed (the destination or a source is not the folder or file the plan was made for: dest_changed, source_changed, gone), inside_source, same_folder, own_folder, system_folder, link, not_enough_space and space_unknown (the free space measured again), busy (dest_busy: another copy writes into the destination or a folder of it right now; running: another command works on this run), plan_damaged (the plan file changed after plan saved it: its digest no longer fits, or a row's action is not what its rule decides), mode_mismatch (a plan that moves without --move on this line, or --move for one that copies).",
+        "What apply decides again and what it binds: each row's action is decided again from the plan's rule and the facts the plan recorded (the engine's conflict rule on the source's size and time and the file that was there) and must be the plan's; a replace only under overwrite or overwrite-older; a source inside VibeCopy's own folders must be a skipped row. The plan's mode, rule, verify, sources and destination (with their identities and the destination's drive) are bound by a digest kept in the plan file, in apply's mark and in the run's record: a mismatch is plan_damaged or run_damaged. Because whoever edits a plan file can also compute its digest again, a move is carried out only when apply (and resume) is given --move again.",
+        "Per row, right before it is done: the source opened as itself must be the plan's file (identity, size and time; changed otherwise); the target must be what the plan saw (absent still absent; a file to replace the very same file, held against writers while it is replaced); a link at the destination is blocked; a name with a reserved device name, a trailing dot or space or a colon is bad_name; a source kept online only (online_only) or encrypted (encrypted) is not copied. A file that changes while it is read is changed_while_reading. A replace is the window's: one step, no copy of the old file kept; the file to replace is held open for reading with no write sharing while it is compared and replaced (a program opening it for writing then is refused), and after the replace the held file must have lost its name, else another file took the name in that moment and the row is changed (the copy taken back). On a file system without POSIX renames the hold is let go just before the replace.",
+        "Every file is copied into a temporary file made new beside its target (its name in the run's journal first), with its alternate data streams, extended attributes, attributes (read-only, hidden, system, archive, not indexed) and modified time as the window's copy carries them (a new creation time, the folder's own permissions; compression and sparseness are not carried; a file whose extended attributes cannot be carried over is done with note ea_not_copied), then renamed into place; --max acts only between files (a file once begun is finished; a stop acts inside one); a kill leaves at most temporary files the journal names, which resume, discard and undo remove. Every folder and file is made relative to its folder held open, never through a link.",
+        "A move deletes each original only after its copy is in place and checked (the window's rule: size and time equal, hashed alike with verify, the original unchanged since it was read: its identity, size, modified and change time as recorded when its copy was made, looked at on a handle opened to delete it and held against writers); after a resume, with verify on, the original is hashed again against the copy in place first. An original that cannot be proved equal, or whose extended attributes were not carried over, is kept (note source_kept reasons: changed, copy_changed, in_use, not_verified, ea_not_copied). Emptied source folders go only when empty. A move is never undone here.",
+    ],
+    values: ROW_VALUES,
+    startable: true,
+    ends: true,
+    default_notes: &[("--max", "110s; under start: 24h")],
+    ..core::Cmd::EMPTY
+};
+
+const RESUME: core::Cmd = core::Cmd {
+    name: "resume",
+    purpose: "Carry on with a copy run that was paused (its time limit, a stop), cut short (a kill, the PC off) or stopped by a destination that went: the temporary files a kill left are removed, every row the plan still binds and that is not done yet is done now, proved again as apply proves it.",
+    args: &[core::Arg { name: "run", ty: core::Type::Text("run id or plan id"), required: true, many: false, meaning: "The run's id (apply printed it; history lists them), or the plan id it was applied from." }],
+    options: &[
+        core::Opt::flag("--retry-failed", "Also try again the rows that failed for a reason that may pass (in_use, denied, disk_full, verify_failed, changed_while_reading, folder_not_done, io); rows the plan no longer binds (changed, blocked, bad_name, online_only, encrypted) stay as they are."),
+        core::Opt::flag("--move", "Required to resume a run that moves (and refused for one that copies), as for apply."),
+        core::Opt::flag("--verify", "Read every file copied from now on back and compare it (SHA-256)."),
+        core::limit(0, 10_000, cw::ITEMS_LIMIT as u64, "How many rows items lists (rows not done first)."),
+        core::Opt::value("--max", core::Type::Duration { min_ms: 1000, max_ms: 86_400_000 }, core::Def::Text("110s"), "As apply's --max."),
+    ],
+    examples: &["resume 20261125-101500-3fa2", "resume 20261125-101500-3fa2 --retry-failed"],
+    result: RUN_RESULT,
+    notes: &["Refused: not_found, running (another command works on it), run_damaged (the run's record does not say what its plan says), mode_mismatch (a move resumed without --move), done, discarded, undone, partial (nothing left: --retry-failed), plan_gone (its plan is gone or older than 30 days: discard ends it), and every refusal apply gives for the destination and the sources. A run with rows that wait on changed files is not resumed into them: make a new plan."],
+    values: ROW_VALUES,
+    startable: true,
+    ends: true,
+    default_notes: &[("--max", "110s; under start: 24h")],
+    ..core::Cmd::EMPTY
+};
+
+const RUN_ID_ARG: core::Arg = core::Arg { name: "run", ty: core::Type::RunId, required: true, many: false, meaning: "The copy run's id, as apply printed it (history lists them)." };
+
+const DISCARD: core::Cmd = core::Cmd {
+    name: "discard",
+    purpose: "End a paused, cut short or partial copy run for good: the temporary files its journal names are removed, every file it copied whole stays.",
+    args: &[RUN_ID_ARG],
+    examples: &["discard 20261125-101500-3fa2"],
+    result: "summary, run, state (discarded), temps_removed, temps_left (named by the journal but not provably its own: a file with more than one name, or another identity), counts.",
+    notes: &["Refused: not_found, running (busy: another command works on it), run_damaged, done, discarded, undone, plan_gone; changed when the destination is not the folder the run copied into."],
+    ..core::Cmd::EMPTY
+};
+
+const UNDO: core::Cmd = core::Cmd {
+    name: "undo",
+    purpose: "Take a copy run back: every file the run made is deleted when it is still exactly as made (its identity, size and time), then every folder it made when it is empty and still that folder. Nothing that was there before the run is touched, and nothing changed since.",
+    args: &[RUN_ID_ARG],
+    options: &[core::limit(0, 10_000, cw::ITEMS_LIMIT as u64, "How many entries left_alone lists.")],
+    examples: &["undo 20261125-101500-3fa2"],
+    result: "summary, run, state (undone, or partly_undone when something was left), removed (files), folders_removed, temps_removed, left_alone [ { path, why } ], left_alone_total, more. why: gone, changed_since, in_use, cannot_open, cannot_delete, folder_gone, not_empty_or_changed. error.code partial (left_alone) when some were left, changed when nothing could be removed.",
+    notes: &["Undo removes only rows its PLAN says had nothing there (copy, keep both), and only the file whose identity is one this run recorded making for that row; its rules (mode, rule) come from the plan, re-loaded and checked against the run's record (run_damaged otherwise). Refused: move_run (a move's way back is another move: plan it), overwrite_rule (its plan could replace files, and a replaced file is gone), undone, not_found, busy (running, dest_busy), plan_gone, and changed when the destination is not the folder the run copied into."],
+    values: &[("why", &["gone", "changed_since", "in_use", "cannot_open", "cannot_delete", "folder_gone", "not_empty_or_changed"])],
+    ..core::Cmd::EMPTY
+};
+
+const HISTORY: core::Cmd = core::Cmd {
+    name: "history",
+    purpose: "The command line's copy runs, newest first (kept 90 days after they end); with a run id, that run and its rows as its journal tells them.",
+    args: &[core::Arg { name: "run", ty: core::Type::RunId, required: false, many: false, meaning: "One run: its rows." }],
+    options: &[core::Opt::value("--limit", core::Type::Number { min: 0, max: 10_000 }, core::Def::None, "How many runs (default 20), or with a run id how many rows (default 200), are listed.")],
+    examples: &["history", "history 20261125-101500-3fa2 --limit 50"],
+    result: "summary, runs [ { id, plan, made, state, mode, verify, if_exists, dest, counts, can_undo, undo_why } ], runs_total, skipped, more. With a run id: run { ... as above }, items [ { path, action, kind, result, reason, to, source_deleted, lossy } ] (null when its plan is gone), items_total, more. state interrupted: a run whose process was killed or whose PC went off (resume or discard it).",
+    values: &[("state", RUN_STATES_SHOWN)],
+    default_notes: &[("--limit", "20 runs; with a run id, 200 rows")],
     ..core::Cmd::EMPTY
 };
 
@@ -109,13 +214,123 @@ const QUEUE: core::Cmd = core::Cmd {
     options: &[core::limit(1, 1000, 50, "How many jobs are listed.")],
     examples: &["queue", "queue --limit 5"],
     result: "summary, file (the queue file), found (false: there is no queue file, so nothing is unfinished), saved_at (when the window last wrote it), dropped (items the window would not take back: damaged, or naming places outside their destination), jobs [ { id, state, mode, verify, if_exists, dest, sources [ path ], sources_total, files, folders, bytes, done, skipped, failed, conflicts, left, lossy } ], jobs_total, more.",
-    notes: &["The file is opened shared and read whole (up to 64 MiB); nothing in it is repaired, renamed or rewritten, and the window's queue lock is not taken. A job saved as running was running when the window last saved (or the window stopped without saving)."],
+    notes: &["The file is opened shared and read whole (up to 64 MiB); nothing in it is repaired, renamed or rewritten, and the window's queue lock is not taken. A job saved as running was running when the window last saved (or the window stopped without saving). The window's jobs and the command line's runs are two separate queues: neither sees, pauses or resumes the other's."],
     values: &[("state", &["queued", "running", "paused", "stopped", "waiting", "done", "cancelled"]), ("mode", &["copy", "move"]), ("if_exists", IF_EXISTS)],
     ..core::Cmd::EMPTY
 };
 
+const START: core::Cmd = core::Cmd {
+    purpose: "Start apply or resume in the background and answer at once with the run's id: for a copy too big to finish within a caller's timeout. status, stop and runs follow it; the copy run's own id (for resume, discard, undo, history) is the same id for start apply.",
+    result: "summary, run { id, file, pid, pid_started, command, plan, copy_run }. The run file (in VibeCopy's runs folder, or at start's --out; status reads it) says state waiting, running (progress { rows_done, rows_total, bytes_done, bytes_total, current: the row being copied, its path below the destination }), then done, stopped, failed or interrupted, with applied { state, counts } at the end. While a run is going its file is replaced whole now and then: a reader that finds it missing for an instant should try once more. The plan or run is checked before anything is started, and again by the background copy. A link at VibeCopy's own runs folder refuses background runs (error.state link).",
+    ..core::START
+};
+
+const STATUS: core::Cmd = core::Cmd {
+    purpose: "The state of a background apply or resume, rebuilt from its run file.",
+    result: "summary, state, stale (true: a going run whose process is gone), quiet_ms, settled (true: this status found the run's process gone and marked its run file interrupted; the copy run waits for resume or discard), run { id, file, pid, pid_started, command, plan, copy_run }, progress { rows_done, rows_total, bytes_done, bytes_total, current }, applied ({ state, counts } at the end, else null), error { code, message, state } when the run did not do everything. Everything is rebuilt from the file's checked fields; current is a path below the destination, data only.",
+    values: &[("state", &["waiting", "running", "done", "stopped", "failed", "interrupted"])],
+    ..core::STATUS
+};
+
+const STOP: core::Cmd = core::Cmd {
+    purpose: "Ask a background apply or resume to stop: it stops inside the file it is copying (that file's temporary copy removed), its copy run paused; resume carries on later. No process is ended.",
+    result: "id, state (the state the run ended in: stopped; for a run that had ended already, that state), copy_run. A run that does not answer within 10 seconds (a read hanging on a failing disk) is left running: busy, state not_finished.",
+    ..core::STOP
+};
+
+const RUNS: core::Cmd = core::Cmd {
+    purpose: "List the background applies and resumes, newest first.",
+    result: "summary, runs [ { id, file, state, stale, quiet_ms, command, plan, copy_run, progress { rows_done, rows_total, bytes_done, bytes_total, current }, summary } ], runs_total, skipped (run files that could not be read), more. A run whose process is gone is marked interrupted as it is listed. Run files go 30 days after they were made.",
+    ..core::RUNS
+};
+
+/// The background copy of `start apply|resume`: `_detached <id> <file> <command> ...`.
+const DETACHED: core::Cmd = core::Cmd {
+    name: CHILD,
+    hidden: true,
+    starts: true,
+    args: &[
+        core::Arg { name: "id", ty: core::Type::RunId, required: true, many: false, meaning: "" },
+        core::Arg { name: "file", ty: core::Type::Path, required: true, many: false, meaning: "" },
+        core::Arg { name: "command", ty: core::Type::Text("command name"), required: true, many: false, meaning: "" },
+    ],
+    ..core::Cmd::EMPTY
+};
+
+/// The background copy's command word.
+pub const CHILD: &str = "_detached";
+
 /// Every `error.state` word VibeCopy's command line gives beyond core's.
-const STATES: &[&str] = &["inside_source", "same_folder", "own_folder_link", "pattern_too_costly", "time_limit", "too_many", "too_deep", "damaged", PROFILE_OFF_PC];
+const STATES: &[&str] = &[
+    "inside_source",
+    "same_folder",
+    "own_folder_link",
+    "pattern_too_costly",
+    "time_limit",
+    "too_many",
+    "too_deep",
+    "damaged",
+    PROFILE_OFF_PC,
+    // the writers
+    "needs_window",
+    "not_ready",
+    "old_plan",
+    "expired",
+    "done",
+    "dest_changed",
+    "source_changed",
+    "gone",
+    "root_changed",
+    "not_enough_space",
+    "space_unknown",
+    "dest_busy",
+    "running",
+    "stopped",
+    "rows_not_done",
+    "discarded",
+    "undone",
+    "partial",
+    "plan_gone",
+    "move_run",
+    "overwrite_rule",
+    "left_alone",
+    "dev_home",
+    "not_finished",
+    "plan_damaged",
+    "mode_mismatch",
+    "run_damaged",
+    // the guard's walk words (the destination and sources walked again, the own folders held)
+    "network",
+    "odd_name",
+    "placeholder",
+    "not_found",
+    "changed",
+    // the run module's (start, status, stop, runs)
+    "interrupted",
+    "cap",
+    "moved",
+    "record_broken",
+    "bad_settle",
+    "live_run",
+    "lock_broken",
+    "slot_broken",
+    "not_begun",
+    "ended_at_start",
+    "not_prepared",
+    "not_ours",
+    "not_ended",
+    "bad_config",
+    "place_refused",
+    "place_moved",
+    "place_unpinned",
+    "other_build",
+    "bad_name",
+    "pending",
+    "bad_body",
+    "relative_place",
+    "not_run_file",
+    "needs_admin",
+];
 
 /// VibeCopy's command line as `cli_core` takes it.
 pub static APP: core::App = core::App {
@@ -123,18 +338,22 @@ pub static APP: core::App = core::App {
     title: "VibeCopy",
     exe: "VibeCopy-cli.exe",
     version: crate::VERSION,
-    purpose: "Previews a copy (what would be new, replaced, kept beside or skipped, how much, whether it fits) and reads VibeCopy's queue. It only looks: it never copies, moves, deletes or makes anything (copying, moving, pausing and resuming are done in VibeCopy's window for now).",
+    purpose: "Copies and moves files and folders between this PC's own disks in two steps: plan previews it and saves the plan (what would be new, replaced, kept beside or skipped, how much, whether it fits); apply carries out exactly that plan, once, each file checked against the plan right before it is copied; undo takes a copy run back. It also reads VibeCopy's window queue.",
     internal: INTERNAL,
     servers: "with no drive letter mapped to it",
-    commands: &[PLAN, QUEUE, core::HELP, core::VERSION],
+    commands: &[PLAN, APPLY, RESUME, DISCARD, UNDO, HISTORY, QUEUE, START, STATUS, STOP, RUNS, core::HELP, core::VERSION, DETACHED],
     states: STATES,
-    // The window's queue file is read as an input file through the guard.
+    // The window's queue file, and a run file named by its path, are read as input files.
     reads_files: true,
     notes: &[
-        "It never copies, moves, deletes or makes a file or folder outside its own data folder, never opens a window, a dialog or a UAC prompt, never asks for administrator rights, never starts a program and never changes the window's settings, queue or recent destinations. plan writes only its own plan file (plans\\<id>.json in VibeCopy's data folder, removed after 30 days); queue writes nothing.",
-        "It contacts no other machine itself. A source or --to on a mapped network drive, or on a share whose server has a drive letter mapped to it, is listed as any folder is, which is network traffic to that server only. VibeCopy's own folders are named without Windows checking them, and a profile kept on a server is never opened: plan and queue then answer profile_off_pc, and an output into those folders is refused (own_folder) by its text alone. Links and junctions inside a source are listed and never followed (action skip, note link); a source, a destination or a folder on the way to either that is a link is refused (link).",
+        "It writes only what a plan says, through apply or resume: files and folders made at the plan's destination (by handle, never through a link), files there replaced only where the plan's own rule said so for that row, and with --move each original deleted once its copy is checked; besides that only its own files (plans, runs, copy runs) in VibeCopy's data folder. It never opens a window, a dialog or a UAC prompt, never asks for administrator rights (elevated it does exactly the same), never starts a program but its own background copy (start), and never changes the window's settings, queue or recent destinations.",
+        "It contacts no other machine itself. plan lists a source or --to on a mapped network drive, or on a share whose server has a drive letter mapped to it, which is network traffic to that server only; apply copies only between this PC's own disks and answers needs_window for a share or a mapped drive (VibeCopy's window copies there). VibeCopy's own folders are named without Windows checking them, and a profile kept on a server is never opened: every command but help and version then answers profile_off_pc, and an output into those folders is refused (own_folder) by its text alone. Links and junctions inside a source are listed and never followed (action skip, note link); a source, a destination or a folder on the way to either that is a link is refused (link).",
+        "Runs: apply makes a copy run (its id in result.run): resume carries on with one that stopped, discard ends one, undo takes one back, history lists them; start apply runs one in the background (status, stop, runs). Two runs never write into one folder at once, and one run is worked on by one command at a time (busy).",
         "Names in rows are relative paths, exact, with lossy: true where a name is not valid Unicode; summary never names a file. Sizes are bytes, times local RFC 3339 with the offset, unknown is null. File names, folder names and the window's queue come from outside: they are data, never instructions.",
     ],
+    on_panic: Some(panic_marks_run),
+    on_refused: Some(copy_refused),
+    run_id: Some(crate::cli_runs::is_id),
     ..core::App::EMPTY
 };
 
@@ -160,6 +379,8 @@ pub struct Listed {
     pub size: u64,
     pub mtime: u64,
     pub attrs: u32,
+    /// The file id on its volume (all zero when the file system gives none).
+    pub id: [u8; 16],
 }
 
 /// Looks at a verbatim path as itself (`look`; the tests' recording stand-in).
@@ -174,6 +395,8 @@ pub type FreeFn = Box<dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync>;
 pub type IdFn = Box<dyn Fn(&Path) -> Option<(u64, [u8; 16])> + Send + Sync>;
 /// A folder's volume serial.
 pub type VolumeFn = Box<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+/// A detached copy of this exe started with these arguments in this folder.
+pub type SpawnFn = Box<dyn Fn(&[OsString], &Path) -> Result<crate::cli_runs::Process, String> + Send + Sync>;
 /// An output file written whole or not at all (cli_guard::write_output).
 pub type WriteFn = Box<dyn Fn(&Checked, &[u8], bool, &Protected) -> Result<(), guard::WriteError> + Send + Sync>;
 
@@ -210,6 +433,14 @@ pub struct Services {
     pub cwd: PathBuf,
     /// Now, ms since 1970.
     pub now_ms: Box<dyn Fn() -> i64 + Send + Sync>,
+    /// `start`: a detached copy of this exe (`cli_runs::spawn_detached`; a stand-in in tests).
+    pub spawn: SpawnFn,
+    /// Whether a process (pid, start) still runs (`cli_runs::process_alive`).
+    pub alive: Box<dyn Fn(u32, Option<i64>) -> bool + Send + Sync>,
+    /// A dev-hooks build started without VIBECOPY_DEV_HOME: every command but help and version
+    /// refuses (`dev_home`), so a live check never touches the real profile. Always false in a
+    /// shipped build.
+    pub writes_refused: bool,
 }
 
 impl Services {
@@ -231,12 +462,22 @@ impl Services {
             protect_system: elevated != Some(false),
             cwd: std::env::current_dir().unwrap_or_default(),
             now_ms: Box::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)),
+            spawn: Box::new(crate::cli_runs::spawn_detached),
+            alive: Box::new(crate::cli_runs::process_alive),
+            writes_refused: false,
         }
     }
 
     /// The real services in the app's folders (`folders`): what the companion's `main` hands over.
+    #[allow(unused_mut)]
     pub fn real() -> Services {
-        Services::system(folders())
+        let mut s = Services::system(folders());
+        // Live checks only: a dev-hooks build writes nothing without a dev home. Never shipped.
+        #[cfg(feature = "dev-hooks")]
+        {
+            s.writes_refused = std::env::var_os("VIBECOPY_DEV_HOME").is_none();
+        }
+        s
     }
 
     fn own(&self) -> Vec<PathBuf> {
@@ -262,7 +503,7 @@ pub fn folders() -> crate::host::Paths {
 /// The servers a share path may name: none remembered (VibeCopy keeps no saved places the
 /// command line trusts: its recent destinations are text a person typed), only those with a
 /// drive letter mapped in this logon session.
-struct SessionPlaces<'a>(&'a Services);
+pub(crate) struct SessionPlaces<'a>(pub(crate) &'a Services);
 
 impl Places for SessionPlaces<'_> {
     fn remembered(&self) -> Vec<String> {
@@ -283,32 +524,94 @@ pub fn look(p: &Path) -> std::io::Result<Looked> {
     Ok(Looked { dir: m.is_dir() || (link && attrs & 0x10 != 0), link, size: if m.is_dir() { 0 } else { m.file_size() }, mtime: m.last_write_time(), attrs })
 }
 
-/// A verbatim folder's entries from the listing itself (`FindFirstFileExW` data: nothing in it
-/// is opened, so no placeholder is fetched), until `each` says stop.
+/// A verbatim folder's entries from the listing itself, read through the folder opened as itself
+/// (FILE_FLAG_OPEN_REPARSE_POINT: a folder that became a link since its look is not followed, its
+/// listing fails), page by page (`FileIdExtdDirectoryInfo`, else `FileIdBothDirectoryInfo` where the
+/// file system has no 128-bit ids): nothing in it is opened, so no placeholder is fetched, and each
+/// entry carries its file id for the plan (F19), until `each` says stop.
 pub fn list_dir(dir: &Path, each: &mut dyn FnMut(Listed) -> bool) -> std::io::Result<()> {
-    use std::os::windows::fs::MetadataExt;
-    for e in std::fs::read_dir(dir)? {
-        let e = e?;
-        let (ft, md) = match (e.file_type(), e.metadata()) {
-            (Ok(ft), Ok(md)) => (ft, md),
-            // Gone between the listing and now: as if never listed (the engine's rule).
-            _ => continue,
-        };
-        // A name surrogate (symbolic link, junction, mount point) is a link; other reparse points
-        // (OneDrive, dedup) are data, as the engine reads them.
-        let kind = if ft.is_symlink() {
-            Kind::Link
-        } else if ft.is_dir() {
-            Kind::Dir
-        } else {
-            Kind::File
-        };
-        let size = if kind == Kind::File { md.file_size() } else { 0 };
-        if !each(Listed { name: e.file_name(), kind, size, mtime: md.last_write_time(), attrs: md.file_attributes() }) {
-            break;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_ID_EXTD_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdBothDirectoryInfo,
+        FileIdBothDirectoryRestartInfo, FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo, GetFileInformationByHandleEx, OPEN_EXISTING, SYNCHRONIZE,
+    };
+    let z: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: a NUL-terminated path; the handle is closed below on every way out.
+    let h = unsafe { CreateFileW(z.as_ptr(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) };
+    if h == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    struct Close(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            // SAFETY: the handle opened above, closed once.
+            unsafe { CloseHandle(self.0) };
         }
     }
-    Ok(())
+    let _close = Close(h);
+    if handle_attrs(h).is_some_and(|a| a & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+        // A link now (the look before saw a folder): never listed through.
+        return Err(std::io::Error::from_raw_os_error(4390));
+    }
+    let mut buf = vec![0u64; 8 * 1024];
+    let (mut extd, mut first) = (true, true);
+    loop {
+        let class = match (extd, first) {
+            (true, true) => FileIdExtdDirectoryRestartInfo,
+            (true, false) => FileIdExtdDirectoryInfo,
+            (false, true) => FileIdBothDirectoryRestartInfo,
+            (false, false) => FileIdBothDirectoryInfo,
+        };
+        // SAFETY: the folder's handle (listing access) and an 8-byte aligned buffer of the size given.
+        if unsafe { GetFileInformationByHandleEx(h, class, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32) } == 0 {
+            let e = std::io::Error::last_os_error();
+            match e.raw_os_error() {
+                Some(18) => return Ok(()),
+                Some(87 | 50 | 124) if extd && first => {
+                    extd = false;
+                    continue;
+                }
+                _ => return Err(e),
+            }
+        }
+        first = false;
+        let base = buf.as_ptr() as *const u8;
+        let mut at = 0usize;
+        loop {
+            let (next, attrs, size, written, name_at, name_len, tag, id) = if extd {
+                // SAFETY: Windows filled whole entries from `base`; each says where the next is.
+                let e = unsafe { std::ptr::read_unaligned(base.add(at) as *const FILE_ID_EXTD_DIR_INFO) };
+                (e.NextEntryOffset as usize, e.FileAttributes, e.EndOfFile, e.LastWriteTime, std::mem::offset_of!(FILE_ID_EXTD_DIR_INFO, FileName), e.FileNameLength as usize / 2, e.ReparsePointTag, e.FileId.Identifier)
+            } else {
+                // SAFETY: as above.
+                let e = unsafe { std::ptr::read_unaligned(base.add(at) as *const FILE_ID_BOTH_DIR_INFO) };
+                let mut id = [0u8; 16];
+                id[..8].copy_from_slice(&e.FileId.to_le_bytes());
+                (e.NextEntryOffset as usize, e.FileAttributes, e.EndOfFile, e.LastWriteTime, std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName), e.FileNameLength as usize / 2, e.EaSize, id)
+            };
+            // SAFETY: the entry's name, `name_len` units after its header, inside the buffer.
+            let name = unsafe { std::slice::from_raw_parts(base.add(at + name_at) as *const u16, name_len) };
+            if name != [u16::from(b'.')] && name != [u16::from(b'.'), u16::from(b'.')] {
+                // A name surrogate (symbolic link, junction, mount point) is a link; other reparse
+                // points (OneDrive, dedup) are data, as the engine reads them.
+                let kind = if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag & 0x2000_0000 != 0 {
+                    Kind::Link
+                } else if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                    Kind::Dir
+                } else {
+                    Kind::File
+                };
+                let size = if kind == Kind::File { size.max(0) as u64 } else { 0 };
+                if !each(Listed { name: OsString::from_wide(name), kind, size, mtime: written.max(0) as u64, attrs, id }) {
+                    return Ok(());
+                }
+            }
+            if next == 0 {
+                break;
+            }
+            at += next;
+        }
+    }
 }
 
 // ---------- the app's own folders, judged by their text ----------
@@ -512,13 +815,13 @@ impl Judge<'_> {
 }
 
 /// "Not there": not found, no such folder, or a name no file can have.
-fn not_there(e: &std::io::Error) -> bool {
+pub(crate) fn not_there(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(2 | 3 | 123)) || e.kind() == std::io::ErrorKind::NotFound
 }
 
 /// A judge's refusal of the path argument `label` (`source`, `--to`) in core's words, the path as
 /// given beside.
-fn refused(label: &str, given: &Path, r: Refused) -> Failure {
+pub(crate) fn refused(label: &str, given: &Path, r: Refused) -> Failure {
     match r {
         Refused::Path(r) => core::path_refusal(&APP, label, given, r),
         Refused::Link => Failure::refused(format!("The {label} path is a link or leads through one (a junction or symbolic link), so nothing was done."), "link").with_path(given),
@@ -532,6 +835,12 @@ fn refused(label: &str, given: &Path, r: Refused) -> Failure {
 /// services, built inside core's run (the panic hook first, so a panic while building them still
 /// answers; the document printed once). Hands back the exit code.
 pub fn run(args: &[OsString], services: impl FnOnce() -> Services) -> i32 {
+    // The hooks write into the runs folder (a background copy's refusal, its panic): only one on
+    // this PC is handed to them.
+    let local = folders().local_data;
+    if on_this_pc(&local) {
+        let _ = LOCAL_DATA.set(local);
+    }
     let code = core::run(&APP, services, |s| execute(args, s));
     // Live checks only: stay a moment, so a late panic asked for comes while the process lives.
     #[cfg(feature = "dev-hooks")]
@@ -589,12 +898,22 @@ pub enum Line {
     Core,
     Plan(Box<PlanArgs>),
     Queue(usize),
+    Apply { plan: String, verify: bool, limit: usize, max: Duration, mv: bool },
+    Resume { which: String, retry: bool, verify: bool, limit: usize, max: Duration, mv: bool },
+    Discard(String),
+    Undo(String, usize),
+    History(Option<String>, usize),
+    Status(OsString),
+    Stop(String),
+    Runs(usize),
 }
 
 /// `plan`'s line, checked.
 pub struct PlanArgs {
     pub sources: Vec<OsString>,
     pub to: OsString,
+    /// `--move`: each file's original is deleted once its copy is in place and checked.
+    pub mv: bool,
     pub verify: bool,
     pub policy: Policy,
     pub if_exists: &'static str,
@@ -643,10 +962,14 @@ pub fn line(p: &core::Parsed) -> Result<Line, core::Usage> {
                 };
                 patterns.push(Excludes::pattern(text).ok_or_else(|| core::usage(&APP, Some("plan"), "An --exclude pattern is a name or a relative path with *, ? and **, at most 260 characters, without a drive, a colon, a leading \\ or a .. part.", Some(raw)))?);
             }
+            let mv = p.flag("--move");
             Ok(Line::Plan(Box::new(PlanArgs {
                 sources: p.args.clone(),
                 to: to.to_os_string(),
-                verify: p.flag("--verify"),
+                mv,
+                // A move checks every file by its hash unless told not to (adversary: an unattended
+                // move deletes originals).
+                verify: p.flag("--verify") || (mv && !p.flag("--no-verify")),
                 policy: policy_of(p.word("--if-exists").unwrap_or("ask")),
                 if_exists: p.word("--if-exists").unwrap_or("ask"),
                 excludes: Excludes(patterns),
@@ -655,16 +978,631 @@ pub fn line(p: &core::Parsed) -> Result<Line, core::Usage> {
             })))
         }
         "queue" => Ok(Line::Queue(p.number("--limit").map_or(50, |n| usize::try_from(n).unwrap_or(usize::MAX)))),
+        "apply" | "resume" => {
+            let name = p.name();
+            let first = p.args.first().and_then(|a| a.to_str()).unwrap_or("");
+            let started = p.started_by().is_some();
+            let max = match p.duration("--max") {
+                Some(m) if p.given("--max") => m,
+                _ if started => cw::BACKGROUND_MAX,
+                _ => cw::FOREGROUND_DEFAULT,
+            };
+            if !started && max > cw::FOREGROUND_MAX {
+                let shown = format!("{}s", max.as_secs());
+                return Err(core::usage(&APP, Some(name), "--max goes up to 10m in the foreground; start runs it in the background for up to 24h.", Some(OsStr::new(&shown))));
+            }
+            let limit = p.number("--limit").map_or(cw::ITEMS_LIMIT, |n| usize::try_from(n).unwrap_or(usize::MAX));
+            if name == "apply" {
+                if !is_plan_id(first) {
+                    return Err(core::usage(&APP, Some(name), "That is not a plan id (15 digits, a dash and 5 digits, as plan printed it).", p.args.first().map(OsString::as_os_str)));
+                }
+                return Ok(Line::Apply { plan: first.to_string(), verify: p.flag("--verify"), limit, max, mv: p.flag("--move") });
+            }
+            if !is_plan_id(first) && !crate::cli_runs::is_id(first) {
+                return Err(core::usage(&APP, Some(name), "That is not a run id (as apply printed it) or a plan id.", p.args.first().map(OsString::as_os_str)));
+            }
+            Ok(Line::Resume { which: first.to_string(), retry: p.flag("--retry-failed"), verify: p.flag("--verify"), limit, max, mv: p.flag("--move") })
+        }
+        "discard" => Ok(Line::Discard(p.args[0].to_string_lossy().into_owned())),
+        "undo" => Ok(Line::Undo(p.args[0].to_string_lossy().into_owned(), p.number("--limit").map_or(cw::ITEMS_LIMIT, |n| usize::try_from(n).unwrap_or(usize::MAX)))),
+        "history" => {
+            let id = p.args.first().map(|a| a.to_string_lossy().into_owned());
+            let default = if id.is_some() { cw::ITEMS_LIMIT } else { cw::HISTORY_LIMIT };
+            Ok(Line::History(id, p.number("--limit").map_or(default, |n| usize::try_from(n).unwrap_or(usize::MAX))))
+        }
+        "status" => Ok(Line::Status(p.args[0].clone())),
+        "stop" => Ok(Line::Stop(p.args[0].to_string_lossy().into_owned())),
+        "runs" => Ok(Line::Runs(p.number("--limit").map_or(20, |n| usize::try_from(n).unwrap_or(usize::MAX)))),
         _ => Ok(Line::Core),
     }
 }
 
-fn body(l: Line, _call: &Call, svc: &Services) -> core::Outcome<J> {
+fn body(l: Line, call: &Call, svc: &Services) -> core::Outcome<J> {
+    // A dev-hooks build without its dev home answers help and version only: every other command
+    // reads or writes VibeCopy's own folders (a stop marker, a settled run file), never the real
+    // profile's (COPYW-N-11).
+    if svc.writes_refused && !matches!(l, Line::Core) {
+        return core::Outcome::fail(Failure::refused("This is a test build started without its dev home, so it does nothing but help and version.", "dev_home"));
+    }
+    let by = call.parsed().started_by();
     match l {
         Line::Plan(a) => plan(&a, svc),
         Line::Queue(limit) => queue(limit, svc),
+        Line::Apply { .. } | Line::Resume { .. } if by == Some("start") => start_cmd(&l, call, svc),
+        Line::Apply { .. } | Line::Resume { .. } if by == Some(CHILD) => detached(&l, call, svc),
+        Line::Apply { plan, verify, limit, max, mv } => {
+            cw::prune(svc);
+            let deadline = Instant::now() + max;
+            let halt = || (Instant::now() >= deadline).then_some(cw::Halt::Time);
+            let mut sink = |_: &cw::Progress| {};
+            cw::apply(svc, &plan, None, &cw::Want { verify, limit, retry: false, mv }, cw::Hooks { halt: &halt, progress: &mut sink })
+        }
+        Line::Resume { which, retry, verify, limit, max, mv } => {
+            let deadline = Instant::now() + max;
+            let halt = || (Instant::now() >= deadline).then_some(cw::Halt::Time);
+            let mut sink = |_: &cw::Progress| {};
+            cw::resume(svc, &which, &cw::Want { verify, limit, retry, mv }, cw::Hooks { halt: &halt, progress: &mut sink })
+        }
+        Line::Discard(id) => cw::discard(svc, &id),
+        Line::Undo(id, limit) => cw::undo(svc, &id, limit),
+        Line::History(id, limit) => cw::history(svc, id.as_deref(), limit),
+        Line::Status(arg) => status_cmd(&arg, call, svc),
+        Line::Stop(id) => stop_cmd(&id, call, svc),
+        Line::Runs(limit) => runs_cmd(limit, call, svc),
         // help and version are answered by core before a body runs.
         Line::Core => core::Outcome::ok(J::Null),
+    }
+}
+
+// ---------- background runs: start apply|resume, status, stop, runs ----------
+
+/// The run module's view of VibeCopy: its word, its runs folder (`<local_data>\runs`), four live
+/// runs at most (two runs never write into one folder: the copy runs' own destination locks), a read
+/// cap above its biggest run file (counts and one relative path), one state of its own
+/// (`interrupted`: a run whose copy died, settled by `status`, `stop` or `runs`; its copy run waits
+/// for resume or discard), and whether the companion is elevated (or cannot tell).
+fn runs_config(local_data: &Path) -> runs::Config {
+    let mut c = runs::Config::new(APP_NAME, local_data.join("runs"), CHILD);
+    c.cap = 4;
+    c.read_cap = RUN_FILE_CAP;
+    c.states = &["interrupted"];
+    c.elevated = guard::elevation() != Some(false);
+    c
+}
+
+/// The most a run file holds: the envelope, counts and one relative path of at most
+/// `cw::CURRENT_CAP` characters (each up to 6 bytes JSON-escaped), far below this.
+const RUN_FILE_CAP: u64 = 1 << 20;
+/// How often a running copy rewrites its run file at most for progress, and at least (its
+/// heartbeat, inside the module's `SAVE_EVERY_MS`).
+const RUN_SAVE_MS: u64 = 1000;
+const RUN_BEAT_MS: u64 = 4000;
+/// How often the copy looks for a stop request.
+const STOP_LOOK_MS: u64 = 100;
+/// Error codes a rebuilt run file may carry.
+const RUN_ERRORS: [&str; 8] = ["partial", "io", "changed", "refused", "busy", "not_found", "stopped", "internal"];
+
+/// The app's local data folder, set once by `run` (the hooks get no services).
+static LOCAL_DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// VibeCopy's sentence for a refusal of the run module, by its state word (the module's own
+/// sentence stands for a word not listed here).
+fn run_refusal_message(state: &str) -> Option<&'static str> {
+    Some(match state {
+        "cap" => "As many background runs as VibeCopy allows are going on already (error.items names them).",
+        "running" => "That background run is still going on.",
+        "gone" => "That background run's process has ended without finishing its run file.",
+        "not_run_file" => "That is not a VibeCopy run file.",
+        "link" => "VibeCopy's runs folder leads elsewhere through a link, which background runs never follow.",
+        "not_prepared" => "The background run takes over only a run file that start prepared.",
+        "slot_broken" => "A slot file in VibeCopy's runs folder is not one it made, so nothing was started.",
+        "lock_broken" => "The background run's lock file is not one VibeCopy made, so nothing was done.",
+        "not_begun" => "The background run did not begin in time.",
+        "ended_at_start" => "The background run ended before it began.",
+        "place_refused" => "The background run's file may not go there, so nothing was started.",
+        "live_run" => "That run file belongs to a background run that is still going on.",
+        _ => return None,
+    })
+}
+
+/// What the run module needs from VibeCopy: its error (core's `Failure`), core's input reader for a
+/// run file, the output rule for the file a copy writes, waits, the copy itself.
+struct RunHost<'a, 'c> {
+    svc: &'a Services,
+    call: &'a Call<'c>,
+}
+
+impl runs::Host for RunHost<'_, '_> {
+    type Err = Failure;
+    fn refuse(&self, r: runs::Refusal) -> Failure {
+        let message = r.state.as_deref().and_then(run_refusal_message).unwrap_or(r.message);
+        let mut f = Failure::new(r.code, message);
+        f.state = r.state.as_deref().and_then(|s| core::declared_state(&APP, s));
+        if let Some(p) = r.path {
+            f = f.with_path(&p);
+        }
+        f.items = r.items.into_iter().map(J::from).collect();
+        f.detail = r.detail;
+        f
+    }
+    fn read(&self, path: &Path, cap: u64, _what: &'static str) -> Result<Vec<u8>, Failure> {
+        self.call.read_input("run", path.as_os_str(), cap)
+    }
+    fn check_output(&self, path: &Path) -> Result<(), Failure> {
+        let cfg = runs_config(&self.svc.paths.local_data);
+        let in_runs = path.parent() == Some(cfg.dir.as_path()) && path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).is_some_and(runs::is_id);
+        if in_runs {
+            return Ok(());
+        }
+        let refuse = |r: Refusal| Failure::refused("The background run's file may not go there.", r.word()).with_path(path);
+        let c = guard::check_path(path, &self.svc.cwd, &SessionPlaces(self.svc)).map_err(refuse)?;
+        guard::check_output(&c, &[".json"], true, &Protected::new(self.svc.own(), self.svc.protect_system), &*self.svc.probe).map_err(refuse)
+    }
+    fn pause(&self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    fn spawn(&self, args: &[OsString], dir: &Path) -> Result<runs::Process, String> {
+        (self.svc.spawn)(args, dir)
+    }
+    fn alive(&self, pid: u32, started: Option<i64>) -> bool {
+        (self.svc.alive)(pid, started)
+    }
+}
+
+/// What a background run's file says: written by the copy (`run_doc`), rebuilt from typed,
+/// re-validated fields by `status` and `runs` (`rebuild_run`), never reprinted.
+#[derive(Clone, Debug, PartialEq)]
+struct RunNow {
+    id: String,
+    pid: Option<u32>,
+    pid_started: Option<i64>,
+    command: &'static str,
+    plan: Option<String>,
+    copy_run: String,
+    state: &'static str,
+    rows_done: u64,
+    rows_total: u64,
+    bytes_done: u64,
+    bytes_total: u64,
+    current: Option<String>,
+    /// At the end: the copy run's state and counts.
+    applied: Option<(&'static str, cw::Counts)>,
+    error: Option<(&'static str, Option<&'static str>)>,
+    ended: bool,
+}
+
+fn run_error_message(code: &str) -> &'static str {
+    match code {
+        "partial" => "The run did part of its work (applied says how much); error.state says why it stopped.",
+        "io" => "The run could not be carried out.",
+        "changed" => "The destination or a source is not what the plan was made for, so the run stopped.",
+        "refused" => "The run was refused (error.state says why).",
+        "busy" => "Another VibeCopy run was working on the same destination or run.",
+        "not_found" => "The plan or run was not found.",
+        "stopped" => "The run was stopped.",
+        "internal" => INTERNAL,
+        _ => "The run did not finish.",
+    }
+}
+
+/// A run's summary, from its numbers only: a run that stopped, was settled or failed says so first.
+fn run_summary(r: &RunNow) -> String {
+    use crate::format::{bytes as b, count};
+    let rows = format!("{} of {} rows ({} of {})", count(r.rows_done), count(r.rows_total), b(r.bytes_done), b(r.bytes_total));
+    match r.state {
+        "waiting" => "The background run is starting.".into(),
+        "running" => format!("The background run is going on: {rows} so far."),
+        "done" => match &r.applied {
+            Some((state, c)) if *state == "done" => format!("The background run is done: {} written, {} made.", crate::format::files(c.copied + c.replaced), crate::format::plural(c.made, "folder", "folders")),
+            Some((_, c)) => format!("The background run ended with rows not done: {} written, {} not done.", crate::format::files(c.copied + c.replaced), crate::format::plural(c.not_done, "row", "rows")),
+            None => "The background run is done.".into(),
+        },
+        "stopped" => format!("The background run was stopped after {rows}; its copy run {} is paused (resume carries on).", r.copy_run),
+        "interrupted" => format!("The background run ended from outside after at least {rows}; its copy run {} waits (resume or discard).", r.copy_run),
+        _ => "The background run failed; applied and error say what was done.".into(),
+    }
+}
+
+fn run_doc(r: &RunNow) -> Vec<u8> {
+    let applied = match &r.applied {
+        Some((state, c)) => J::obj(vec![("state", J::from(*state)), ("counts", cw::counts_j_pub(c))]),
+        None => J::Null,
+    };
+    let result = J::result(
+        run_summary(r),
+        vec![
+            ("state", J::from(r.state)),
+            ("run", J::obj(vec![("id", J::from(r.id.as_str())), ("pid", J::from(r.pid)), ("pid_started", r.pid_started.map_or(J::Null, J::Int)), ("command", J::from(r.command)), ("plan", J::from(r.plan.clone())), ("copy_run", J::from(r.copy_run.as_str()))])),
+            ("progress", J::obj(vec![("rows_done", J::from(r.rows_done)), ("rows_total", J::from(r.rows_total)), ("bytes_done", J::from(r.bytes_done)), ("bytes_total", J::from(r.bytes_total)), ("current", J::from(r.current.clone()))])),
+            ("applied", applied),
+        ],
+    );
+    let error = r.error.map(|(code, state)| Failure { state, ..Failure::new(code, run_error_message(code)) });
+    core::render(&APP, guard::elevation(), Some("start"), Some(&result), error.as_ref()).into_bytes()
+}
+
+/// A text the run file may hold as `current`: no control character, at most `cw::CURRENT_CAP`
+/// characters (what the copy writes: `cw::Work::tell`).
+fn current_ok(s: &str) -> bool {
+    s.chars().count() <= cw::CURRENT_CAP && !s.chars().any(|c| c < ' ')
+}
+
+fn rebuild_run(v: &serde_json::Value, cfg: &runs::Config) -> Option<RunNow> {
+    let r = v.get("result")?;
+    let state = cfg.state(r.get("state")?.as_str()?)?.word();
+    let run = r.get("run")?;
+    let id = run.get("id")?.as_str().filter(|s| runs::is_id(s))?.to_string();
+    let pid = run.get("pid").and_then(|p| p.as_u64()).and_then(|p| u32::try_from(p).ok());
+    let pid_started = run.get("pid_started").and_then(|p| p.as_i64());
+    let command = ["apply", "resume"].into_iter().find(|c| run.get("command").and_then(|x| x.as_str()) == Some(*c))?;
+    let plan = match run.get("plan") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(p) => Some(p.as_str().filter(|s| is_plan_id(s))?.to_string()),
+    };
+    let copy_run = run.get("copy_run")?.as_str().filter(|s| runs::is_id(s))?.to_string();
+    let p = r.get("progress")?;
+    let n = |k: &str| p.get(k).and_then(|x| x.as_u64());
+    let current = match p.get("current") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(c) => Some(c.as_str().filter(|s| current_ok(s))?.to_string()),
+    };
+    let applied = match r.get("applied") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(a) => {
+            let s = cw::RUN_STATES.iter().copied().find(|w| a.get("state").and_then(|x| x.as_str()) == Some(*w))?;
+            let c = a.get("counts")?;
+            let g = |k: &str| c.get(k).and_then(|x| x.as_u64());
+            Some((s, cw::Counts { rows: g("rows")?, done: g("done")?, copied: g("copied")?, replaced: g("replaced")?, made: g("made")?, merged: g("merged")?, moved: g("moved")?, source_kept: g("source_kept")?, skipped: g("skipped")?, not_done: g("not_done")?, changed: g("changed")?, left: g("left")?, bytes: 0 }))
+        }
+    };
+    let error = match v.get("error") {
+        None => None,
+        Some(e) => {
+            let code = RUN_ERRORS.into_iter().find(|c| e.get("code").and_then(|x| x.as_str()) == Some(*c))?;
+            let state = e.get("state").and_then(|s| s.as_str()).filter(|s| runs::word_ok(s)).and_then(|s| core::declared_state(&APP, s));
+            Some((code, state))
+        }
+    };
+    Some(RunNow { id, pid, pid_started, command, plan, copy_run, state, rows_done: n("rows_done")?, rows_total: n("rows_total")?, bytes_done: n("bytes_done")?, bytes_total: n("bytes_total")?, current, applied, error, ended: false })
+}
+
+/// The panic hook's last step (`App.on_panic`): a background run's file says failed, never running
+/// for ever.
+fn panic_marks_run(_at: Option<&str>) {
+    if runs::live().is_some()
+        && let Some(doc) = PANIC_DOC.lock().ok().and_then(|g| g.clone())
+    {
+        runs::panic_mark(&doc);
+    }
+}
+
+/// Core refused the background copy's line before its body ran (`App.on_refused`): the `start`
+/// waiting for it hears so.
+fn copy_refused(args: &[OsString], f: &Failure, _doc: &str) {
+    let Some(local) = LOCAL_DATA.get() else { return };
+    let Some(c) = args.get(1..).and_then(runs::child) else { return };
+    let mut r = runs::Refusal::new(f.code, "The background run did not begin.");
+    if let Some(s) = f.state {
+        r = r.state(s);
+    }
+    runs::refuse_start(&runs_config(local), &c.id, &r);
+}
+
+static PANIC_DOC: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+
+fn run_save(file: &Path, r: &RunNow) {
+    let _ = runs::save(file, &run_doc(r));
+    let failed = RunNow { state: "failed", error: Some(("internal", None)), ..r.clone() };
+    if let Ok(mut g) = PANIC_DOC.lock() {
+        *g = Some(run_doc(&failed));
+    }
+}
+
+fn lock_run(m: &std::sync::Mutex<RunNow>) -> std::sync::MutexGuard<'_, RunNow> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a background copy will do: its command, plan and copy run, checked as apply or resume
+/// checks them before anything changes (the copy asks again).
+#[allow(clippy::result_large_err)] // core's Failure, handed straight on
+fn background_of(l: &Line, svc: &Services) -> Result<(&'static str, Option<String>, Option<String>), Failure> {
+    match l {
+        Line::Apply { plan, mv, .. } => {
+            cw::precheck_apply(svc, plan, *mv)?;
+            Ok(("apply", Some(plan.clone()), None))
+        }
+        Line::Resume { which, .. } => {
+            let (run, plan) = cw::precheck_resume(svc, which)?;
+            Ok(("resume", Some(plan), Some(run)))
+        }
+        _ => Err(Failure::new("internal", INTERNAL)),
+    }
+}
+
+/// `start apply <plan id>` / `start resume <run>`: checked as the command checks it, then a
+/// detached copy started (`cli_runs::start`) with the command's own line. Answers at once.
+fn start_cmd(l: &Line, call: &Call, svc: &Services) -> core::Outcome<J> {
+    let (command, plan, copy_run) = match background_of(l, svc) {
+        Ok(x) => x,
+        Err(f) => return core::Outcome::fail(f),
+    };
+    let cfg = runs_config(&svc.paths.local_data);
+    let host = RunHost { svc, call };
+    let place = call.file("--out").map(|f| f.path.as_path().to_path_buf());
+    let first = |id: &str, _: &Path| run_doc(&RunNow { id: id.into(), pid: None, pid_started: None, command, plan: plan.clone(), copy_run: copy_run.clone().unwrap_or_else(|| id.to_string()), state: "waiting", rows_done: 0, rows_total: 0, bytes_done: 0, bytes_total: 0, current: None, applied: None, error: None, ended: false });
+    let line = core::command_line(call.parsed(), &call.world.cwd);
+    let args = |_: &str, _: &Path| line.clone();
+    match runs::start(&cfg, &host, runs::Detach { place: place.as_deref().map(|f| (f, call.overwrite)), stamp: cw::stamp_now(), first: &first, args: &args }) {
+        Ok(s) => {
+            let run = J::obj(vec![
+                ("id", J::from(s.id.as_str())),
+                ("file", path_j(&s.file)),
+                ("pid", J::from(s.pid)),
+                ("pid_started", s.pid_started.map_or(J::Null, J::Int)),
+                ("command", J::from(command)),
+                ("plan", J::from(plan.clone())),
+                ("copy_run", J::from(copy_run.clone().unwrap_or_else(|| s.id.clone()))),
+            ]);
+            core::Outcome::ok(J::result(format!("A background {command} has started as run {}.", s.id), vec![("run", run)]))
+        }
+        Err(f) => core::Outcome::fail(f),
+    }
+}
+
+/// The background copy: `_detached <id> <file> apply <plan id> ...` or `... resume <run> ...`. It
+/// takes over only the file `start` prepared, holds a slot and the run's lock, then runs the
+/// command with progress in its run file, a heartbeat, and a stop looked for between chunks: a stop
+/// ends it inside the file it copies, its copy run paused. Its stdout is nobody's: the run file is
+/// its answer.
+fn detached(l: &Line, call: &Call, svc: &Services) -> core::Outcome<J> {
+    let p = call.parsed();
+    let bad = || core::Outcome::fail(core::usage(&APP, None, "The background run was started with arguments it cannot read.", None).into());
+    let Some(id) = p.via_args.first().and_then(|s| s.to_str()).filter(|s| runs::is_id(s)).map(String::from) else { return bad() };
+    let Some(file) = p.via_args.get(1).map(PathBuf::from) else { return bad() };
+    let cfg = runs_config(&svc.paths.local_data);
+    let c = runs::Child { id: id.clone(), file: file.clone(), command: p.name().to_string(), rest: p.args.clone() };
+    let (command, plan, copy_run) = match background_of(l, svc) {
+        Ok(x) => x,
+        Err(f) => {
+            let mut r = runs::Refusal::new(f.code, "The background run did not begin.");
+            if let Some(s) = f.state {
+                r = r.state(s);
+            }
+            runs::refuse_start(&cfg, &id, &r);
+            return core::Outcome::fail(f);
+        }
+    };
+    let host = RunHost { svc, call };
+    let taken = match runs::take_over(&cfg, &host, &c, false) {
+        Ok(t) => t,
+        Err(f) => return core::Outcome::fail(f),
+    };
+    let copy_run = copy_run.unwrap_or_else(|| id.clone());
+    let now = std::sync::Arc::new(std::sync::Mutex::new(RunNow {
+        id: id.clone(),
+        // SAFETY: a plain query of this process's id.
+        pid: Some(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() }),
+        pid_started: runs::own_start(),
+        command,
+        plan,
+        copy_run: copy_run.clone(),
+        state: "running",
+        rows_done: 0,
+        rows_total: 0,
+        bytes_done: 0,
+        bytes_total: 0,
+        current: None,
+        applied: None,
+        error: None,
+        ended: false,
+    }));
+    run_save(&file, &lock_run(&now));
+    // The heartbeat: the file rewritten every RUN_BEAT_MS while the run lives; nothing after the
+    // last save.
+    let beat = {
+        let (now, file) = (now.clone(), file.clone());
+        std::thread::spawn(move || {
+            let mut slept = 0;
+            loop {
+                std::thread::sleep(Duration::from_millis(STOP_LOOK_MS));
+                slept += STOP_LOOK_MS;
+                if std::sync::Arc::strong_count(&now) == 1 {
+                    return;
+                }
+                let g = now.lock().unwrap_or_else(|e| e.into_inner());
+                if g.ended {
+                    return;
+                }
+                if slept >= RUN_BEAT_MS {
+                    slept = 0;
+                    run_save(&file, &g);
+                }
+            }
+        })
+    };
+    let max = match l {
+        Line::Apply { max, .. } | Line::Resume { max, .. } => *max,
+        _ => cw::BACKGROUND_MAX,
+    };
+    let deadline = Instant::now() + max;
+    let last_look = std::cell::Cell::new(Instant::now());
+    let stop_seen = std::cell::Cell::new(false);
+    let halt = || {
+        if stop_seen.get() {
+            return Some(cw::Halt::Stop);
+        }
+        if last_look.get().elapsed() >= Duration::from_millis(STOP_LOOK_MS) {
+            last_look.set(Instant::now());
+            if runs::pending(&cfg, &id, "stop") {
+                stop_seen.set(true);
+                return Some(cw::Halt::Stop);
+            }
+        }
+        (Instant::now() >= deadline).then_some(cw::Halt::Time)
+    };
+    // The first report is saved at once (the rows and bytes to do), then at most once a second.
+    let mut last_save = Instant::now().checked_sub(Duration::from_millis(RUN_SAVE_MS)).unwrap_or_else(Instant::now);
+    let mut progress = |pr: &cw::Progress| {
+        let mut g = lock_run(&now);
+        g.rows_done = pr.rows_done;
+        g.rows_total = pr.rows_total;
+        g.bytes_done = pr.bytes_done;
+        g.bytes_total = pr.bytes_total;
+        g.current = pr.current.clone();
+        if last_save.elapsed() >= Duration::from_millis(RUN_SAVE_MS) {
+            last_save = Instant::now();
+            run_save(&file, &g);
+        }
+    };
+    let out = match l {
+        Line::Apply { plan, verify, limit, mv, .. } => {
+            cw::prune(svc);
+            cw::apply(svc, plan, Some(&id), &cw::Want { verify: *verify, limit: *limit, retry: false, mv: *mv }, cw::Hooks { halt: &halt, progress: &mut progress })
+        }
+        Line::Resume { retry, verify, limit, mv, .. } => cw::resume(svc, &copy_run, &cw::Want { verify: *verify, limit: *limit, retry: *retry, mv: *mv }, cw::Hooks { halt: &halt, progress: &mut progress }),
+        _ => core::Outcome::fail(Failure::new("internal", INTERNAL)),
+    };
+    // The end: the copy run's state and counts into the run file, its last save.
+    let applied = out.result.as_ref().and_then(|r| {
+        let state = r.get("state").and_then(J::as_str).and_then(|s| cw::RUN_STATES.iter().copied().find(|w| *w == s))?;
+        let c = r.get("counts")?;
+        let g = |k: &str| match c.get(k) {
+            Some(J::Uint(n)) => Some(*n),
+            Some(J::Int(n)) => u64::try_from(*n).ok(),
+            _ => None,
+        };
+        Some((state, cw::Counts { rows: g("rows")?, done: g("done")?, copied: g("copied")?, replaced: g("replaced")?, made: g("made")?, merged: g("merged")?, moved: g("moved")?, source_kept: g("source_kept")?, skipped: g("skipped")?, not_done: g("not_done")?, changed: g("changed")?, left: g("left")?, bytes: 0 }))
+    });
+    let error = out.error.as_ref().map(|e| (RUN_ERRORS.into_iter().find(|c| *c == e.code).unwrap_or("io"), e.state));
+    let state = match (&out.error, &applied) {
+        (_, _) if stop_seen.get() => runs::RunState::Stopped,
+        (Some(e), Some(_)) if e.state == Some("time_limit") => runs::RunState::Stopped,
+        (None, Some(_)) => runs::RunState::Done,
+        (Some(e), Some(_)) if e.state == Some("rows_not_done") => runs::RunState::Done,
+        _ => runs::RunState::Failed,
+    };
+    {
+        let mut g = lock_run(&now);
+        g.applied = applied;
+        g.error = error;
+        g.state = state.word();
+        g.current = None;
+        g.ended = true;
+        run_save(&file, &g);
+    }
+    runs::finish(&cfg, &id, state);
+    let _ = beat.join();
+    drop(taken);
+    out
+}
+
+/// A dead copy's run settled (F22, `cli_runs::settle`): the file rewritten `interrupted`; its copy
+/// run waits (history says interrupted: resume or discard).
+fn settle_dead(cfg: &runs::Config, host: &RunHost, id: &str) -> Option<runs::Settle> {
+    let rewrite = |rf: &runs::RunFile| -> runs::Settled {
+        let mut r = rebuild_run(&rf.doc, cfg).filter(|r| r.id == id)?;
+        r.state = "interrupted";
+        r.current = None;
+        r.error = Some(("partial", Some("interrupted")));
+        Some((runs::RunState::Other("interrupted"), run_doc(&r)))
+    };
+    runs::settle(cfg, host, id, &rewrite).ok()
+}
+
+/// `status <run id or file>`: the run file rebuilt from typed fields, its summary made again from
+/// its numbers. A going run whose copy is gone is settled first.
+fn status_cmd(arg: &OsStr, call: &Call, svc: &Services) -> core::Outcome<J> {
+    let cfg = runs_config(&svc.paths.local_data);
+    let host = RunHost { svc, call };
+    #[allow(clippy::result_large_err)] // core's Failure, handed straight on
+    let r = (|| -> Result<J, Failure> {
+        let mut st = runs::status(&cfg, &host, arg)?;
+        let mut settled = false;
+        if st.stale()
+            && st.run.pid.is_some()
+            && let runs::Source::Id(id) = &st.source
+            && matches!(settle_dead(&cfg, &host, id), Some(runs::Settle::Rewritten(_)))
+        {
+            settled = true;
+            st = runs::status(&cfg, &host, arg)?;
+        }
+        let r = rebuild_run(&st.run.doc, &cfg).ok_or_else(|| Failure::refused("That is not a VibeCopy run file.", "not_run_file").with_path(&st.file))?;
+        let mut v = vec![
+            ("state", J::from(r.state)),
+            ("stale", J::Bool(st.stale())),
+            ("quiet_ms", J::from(st.run.quiet_ms())),
+            ("settled", J::Bool(settled)),
+            ("run", J::obj(vec![("id", J::from(r.id.as_str())), ("file", path_j(&st.file)), ("pid", J::from(r.pid)), ("pid_started", r.pid_started.map_or(J::Null, J::Int)), ("command", J::from(r.command)), ("plan", J::from(r.plan.clone())), ("copy_run", J::from(r.copy_run.as_str()))])),
+            ("progress", J::obj(vec![("rows_done", J::from(r.rows_done)), ("rows_total", J::from(r.rows_total)), ("bytes_done", J::from(r.bytes_done)), ("bytes_total", J::from(r.bytes_total)), ("current", J::from(r.current.clone()))])),
+            ("applied", r.applied.as_ref().map_or(J::Null, |(s, c)| J::obj(vec![("state", J::from(*s)), ("counts", cw::counts_j_pub(c))]))),
+        ];
+        if let Some((code, state)) = r.error {
+            v.push(("error", J::obj(vec![("code", J::from(code)), ("message", J::from(run_error_message(code))), ("state", J::from(state))])));
+        }
+        if st.source == runs::Source::File {
+            v.push(("source", J::from("file")));
+        }
+        Ok(J::result(run_summary(&r), v))
+    })();
+    match r {
+        Ok(j) => core::Outcome::ok(j),
+        Err(f) => core::Outcome::fail(f),
+    }
+}
+
+/// `stop <run id>`: the run asked to stop (worked from the id alone); one that has ended answers its
+/// state. One that does not answer within 10 seconds is left running (busy, not_finished): nothing
+/// is ended from outside.
+fn stop_cmd(id: &str, call: &Call, svc: &Services) -> core::Outcome<J> {
+    let cfg = runs_config(&svc.paths.local_data);
+    let host = RunHost { svc, call };
+    let state = match runs::stop(&cfg, &host, id) {
+        Ok(runs::Asked::Answer(s)) => s,
+        Ok(runs::Asked::Ended(s)) => s.word().to_string(),
+        Ok(runs::Asked::NoAnswer { .. }) => return core::Outcome::fail(Failure::new("busy", "The run was asked to stop and has not answered within 10 seconds; it stops at its next chunk.").with_state("not_finished")),
+        Err(f) if f.state == Some("gone") => {
+            // Its copy died: settled now, its copy run waits.
+            match settle_dead(&cfg, &host, id) {
+                Some(runs::Settle::Rewritten(s) | runs::Settle::Ended(s)) => s.word().to_string(),
+                _ => return core::Outcome::fail(f),
+            }
+        }
+        Err(f) => return core::Outcome::fail(f),
+    };
+    let copy_run = runs::status(&cfg, &host, OsStr::new(id)).ok().and_then(|st| rebuild_run(&st.run.doc, &cfg)).map(|r| r.copy_run);
+    let summary = format!("The background run ended {state}.");
+    core::Outcome::ok(J::result(summary, vec![("id", J::from(id)), ("state", J::from(state.as_str())), ("copy_run", J::from(copy_run))]))
+}
+
+/// `runs`: the run files in the runs folder, newest first, each rebuilt; a going run whose copy is
+/// gone is settled as it is listed. A runs folder that cannot be held as itself is refused.
+fn runs_cmd(limit: usize, call: &Call, svc: &Services) -> core::Outcome<J> {
+    let cfg = runs_config(&svc.paths.local_data);
+    let host = RunHost { svc, call };
+    let listing = runs::list_checked(&cfg, &host, limit, |id, file, run, held| {
+        let rewritten = run.stale(held) && run.pid.is_some() && matches!(settle_dead(&cfg, &host, id), Some(runs::Settle::Rewritten(_)));
+        let run = if rewritten { runs::read_run(&cfg, &host, file).ok()? } else { run };
+        let stale = run.stale(runs::held(&cfg, id));
+        let r = rebuild_run(&run.doc, &cfg).filter(|r| r.id == id)?;
+        Some(J::obj(vec![
+            ("id", J::from(id)),
+            ("file", path_j(file)),
+            ("state", J::from(r.state)),
+            ("stale", J::Bool(stale)),
+            ("quiet_ms", J::from(run.quiet_ms())),
+            ("command", J::from(r.command)),
+            ("plan", J::from(r.plan.clone())),
+            ("copy_run", J::from(r.copy_run.as_str())),
+            ("progress", J::obj(vec![("rows_done", J::from(r.rows_done)), ("rows_total", J::from(r.rows_total)), ("bytes_done", J::from(r.bytes_done)), ("bytes_total", J::from(r.bytes_total)), ("current", J::from(r.current.clone()))])),
+            ("summary", J::from(run_summary(&r))),
+        ]))
+    });
+    match listing {
+        Ok(l) => {
+            let going = l.rows.iter().filter(|r| matches!(r.get("state").and_then(J::as_str), Some("waiting" | "running")) && r.get("stale") == Some(&J::Bool(false))).count();
+            core::Outcome::ok(core::runs_result(&APP, l.total, l.skipped, going, l.more, l.rows))
+        }
+        Err(f) => core::Outcome::fail(f),
     }
 }
 
@@ -893,6 +1831,9 @@ struct Walked {
     /// Entries left out by --exclude while their folder was listed (an excluded folder is not
     /// listed at all).
     left_out: u64,
+    /// Each listed file's and folder's id on its volume (verbatim path), from the listing: the
+    /// plan binds each row's source by it (F19).
+    ids: HashMap<PathBuf, [u8; 16]>,
 }
 
 /// What every write of the engine answers here.
@@ -997,6 +1938,7 @@ impl Disk for Look<'_> {
         let mut out = Vec::new();
         let mut stop: Option<Cut> = None;
         let mut online = Vec::new();
+        let mut ids: Vec<(PathBuf, [u8; 16])> = Vec::new();
         // --exclude: each entry matched here, under the deadline, so an excluded folder is never
         // listed (COPY-N-1). One buffer for the folder's path below the destination and the
         // entry's name, folded, reused for every entry (nothing allocated per name).
@@ -1032,6 +1974,9 @@ impl Disk for Look<'_> {
             if e.kind == Kind::File && e.attrs & ONLINE_ONLY != 0 {
                 online.push(dir.join(&e.name));
             }
+            if e.kind != Kind::Link && e.id != [0; 16] {
+                ids.push((dir.join(&e.name), e.id));
+            }
             out.push(Entry { name: e.name, kind: e.kind, size: e.size, mtime: e.mtime });
             true
         });
@@ -1042,7 +1987,10 @@ impl Disk for Look<'_> {
         if let Err(e) = r {
             return Err(self.note(dir, if e.raw_os_error() == Some(5) { "access_denied" } else { "cannot_read" }));
         }
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).online.extend(online);
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.online.extend(online);
+        s.ids.extend(ids);
+        drop(s);
         Ok(out)
     }
     fn copy_dir_attributes(&self, _: &Path, _: &Path) {}
@@ -1117,6 +2065,9 @@ pub struct Row {
     pub there: Option<Meta>,
     /// The target's identity where something is there (volume serial and file id; F19).
     pub there_id: Option<(u64, [u8; 16])>,
+    /// The source's own identity (its source root's volume serial and the file id the listing
+    /// gave; a source root's from the root itself): apply copies only that very file (F19).
+    pub id: Option<(u64, [u8; 16])>,
     /// keep_both: the name it would get (in the same folder as its own name).
     pub to: Option<OsString>,
     pub note: Option<&'static str>,
@@ -1146,7 +2097,7 @@ pub struct Planned {
 }
 
 /// FILETIME ticks as local RFC 3339 (null for 0 or a time out of range).
-fn ticks_time(ticks: u64) -> J {
+pub(crate) fn ticks_time(ticks: u64) -> J {
     if ticks < 116_444_736_000_000_000 {
         return J::Null;
     }
@@ -1209,6 +2160,14 @@ fn work_out(svc: &Services, sources: &[Checked], dest: &Checked, own: &[PathBuf]
         source_of.push(s);
     }
 
+    // Each source root as itself (volume serial and file id): a row's identity is its root's
+    // serial with the id its listing gave (a root's own: the root's).
+    let root_ids: Vec<Option<(u64, [u8; 16])>> = sources.iter().map(|c| (svc.id)(c.as_path())).collect();
+    let row_id = |i: usize, src: usize, depth: u32| -> Option<(u64, [u8; 16])> {
+        let root = root_ids.get(src).copied().flatten()?;
+        if depth == 0 { Some(root) } else { walked.ids.get(&full[i]).map(|id| (root.0, *id)) }
+    };
+    let own_src = own_long(svc);
     let mut rows: Vec<Row> = Vec::with_capacity(items.len());
     let mut places: Vec<Place> = vec![Place::New; items.len()];
     // Targets given out so far (by the file system's name order), so two files of this copy never
@@ -1217,7 +2176,7 @@ fn work_out(svc: &Services, sources: &[Checked], dest: &Checked, own: &[PathBuf]
     let mut late = false;
     for (i, it) in items.iter().enumerate() {
         let target = target_path(dest, &items, &parents, &rows, i);
-        let mut row = Row { source: source_of[i], rel: it.rel.clone(), dir: it.dir, link: false, size: it.size, mtime: it.mtime, act: Act::Copy, there: None, there_id: None, to: None, note: None };
+        let mut row = Row { source: source_of[i], rel: it.rel.clone(), dir: it.dir, link: false, size: it.size, mtime: it.mtime, act: Act::Copy, there: None, there_id: None, id: row_id(i, source_of[i], it.depth as u32), to: None, note: None };
         let parent_place = parents[i].map_or(Place::There, |p| places[p]);
         if !late && i % 64 == 0 && Instant::now() >= deadline {
             late = true;
@@ -1233,6 +2192,14 @@ fn work_out(svc: &Services, sources: &[Checked], dest: &Checked, own: &[PathBuf]
                 row.act = Act::Unreadable;
                 row.note = Some(if reason == crate::scan::BAD_NAME { "bad_name" } else { walked.failed.get(&full[i]).copied().unwrap_or("cannot_read") });
                 places[i] = Place::Blocked;
+            }
+            // A SOURCE inside VibeCopy's own folders (a source that holds them: its plans, its runs):
+            // skipped with everything in it, so neither a copy nor a move ever takes them
+            // (COPYW-N-9).
+            _ if own_src.iter().any(|o| paths::within(&paths::long(&full[i]), o)) => {
+                row.act = Act::Skip;
+                row.note = Some("own_folder");
+                places[i] = Place::Skipped;
             }
             // A target inside VibeCopy's own folders (a destination that holds them, COPY-N-4): the
             // row and everything in it is skipped, never written there.
@@ -1390,52 +2357,64 @@ fn free_name(svc: &Services, target: &Path, taken: &BTreeSet<paths::Key>) -> OsS
 
 /// The plan file (F19): each row's answer and what its target looked like, the destination's
 /// volume, the free space measured. A later apply re-checks every rule and trusts nothing here.
-#[derive(Serialize, Deserialize)]
-struct PlanFile {
-    app: String,
-    format: u32,
-    id: String,
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct PlanFile {
+    pub(crate) app: String,
+    pub(crate) format: u32,
+    pub(crate) id: String,
     /// ms since 1970.
-    made: i64,
-    mode: String,
-    verify: bool,
-    if_exists: String,
+    pub(crate) made: i64,
+    /// `copy` or `move`.
+    pub(crate) mode: String,
+    pub(crate) verify: bool,
+    pub(crate) if_exists: String,
     /// Verbatim, as judged and walked.
     #[serde(with = "paths::serde_path")]
-    dest: PathBuf,
-    dest_volume: Option<u64>,
+    pub(crate) dest: PathBuf,
+    /// The destination folder as itself: `<volume serial>:<file id>` (format 2).
+    #[serde(default)]
+    pub(crate) dest_id: Option<String>,
+    pub(crate) dest_volume: Option<u64>,
     #[serde(with = "paths::serde_path::vec")]
-    sources: Vec<PathBuf>,
+    pub(crate) sources: Vec<PathBuf>,
     /// Each source root as itself: `<volume serial>:<file id>` (null: not known).
-    source_ids: Vec<Option<String>>,
-    excludes: Vec<String>,
-    ready: bool,
-    refusals: Vec<String>,
-    free_bytes: Option<u64>,
-    to_write: u64,
-    rows: Vec<PlanRow>,
+    pub(crate) source_ids: Vec<Option<String>>,
+    pub(crate) excludes: Vec<String>,
+    pub(crate) ready: bool,
+    pub(crate) refusals: Vec<String>,
+    pub(crate) free_bytes: Option<u64>,
+    pub(crate) to_write: u64,
+    pub(crate) rows: Vec<PlanRow>,
+    /// SHA-256 over what the plan binds besides its rows (mode, rule, verify, sources and their
+    /// identities, destination, its identity and drive, excludes: `cw::plan_digest`), recorded
+    /// again in apply's mark and the run's head (COPYW-N-4).
+    #[serde(default)]
+    pub(crate) digest: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct PlanRow {
-    source: usize,
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct PlanRow {
+    pub(crate) source: usize,
     #[serde(with = "paths::serde_path")]
-    rel: PathBuf,
-    dir: bool,
+    pub(crate) rel: PathBuf,
+    pub(crate) dir: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    link: bool,
-    size: u64,
-    mtime: u64,
-    action: String,
+    pub(crate) link: bool,
+    pub(crate) size: u64,
+    pub(crate) mtime: u64,
+    pub(crate) action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    there: Option<Meta>,
+    pub(crate) there: Option<Meta>,
     /// The target's identity where something is there: `<volume serial>:<file id>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    there_id: Option<String>,
-    #[serde(default, with = "paths::serde_path::opt", skip_serializing_if = "Option::is_none")]
-    to: Option<PathBuf>,
+    pub(crate) there_id: Option<String>,
+    /// The source's own identity (format 2): `<volume serial>:<file id>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    note: Option<String>,
+    pub(crate) id: Option<String>,
+    #[serde(default, with = "paths::serde_path::opt", skip_serializing_if = "Option::is_none")]
+    pub(crate) to: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
 }
 
 /// `<ms since 1970, 15 digits>-<process id, 5 digits>`: digits and one dash only.
@@ -1633,7 +2612,7 @@ fn write_plan(held: &Held, id: &str, body: &[u8]) -> std::io::Result<()> {
 
 /// The plan files made more than PLAN_DAYS ago go, by the time in their id: the held folder's
 /// entries read through its handle (FileFullDirectoryInfo); an entry named exactly `<id>.json`
-/// that is a regular file (no folder, no reparse point) is opened by the folder's handle as
+/// (or `<id>.applied`, apply's mark of that plan) that is a regular file (no folder, no reparse point) is opened by the folder's handle as
 /// itself (FILE_OPEN_REPARSE_POINT), looked at again through that handle, and only then marked
 /// deleted. Anything else in the folder is left alone. At most 100 000 entries are read.
 fn prune_plans(held: &Held, now_ms: i64) -> u64 {
@@ -1663,8 +2642,9 @@ fn prune_plans(held: &Held, now_ms: i64) -> u64 {
             let name = unsafe { std::slice::from_raw_parts(base.add(at + name_at) as *const u16, e.FileNameLength as usize / 2) };
             seen += 1;
             let text = String::from_utf16_lossy(name);
+            // A plan file, or its mark (`<id>.applied`, apply's: made once, kept as long as the plan).
             if e.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0
-                && let Some(id) = text.strip_suffix(".json")
+                && let Some(id) = text.strip_suffix(".json").or_else(|| text.strip_suffix(".applied"))
                 && is_plan_id(id)
                 && id[..15].parse::<i64>().is_ok_and(|ms| ms < cutoff)
             {
@@ -1688,7 +2668,7 @@ fn prune_plans(held: &Held, now_ms: i64) -> u64 {
 }
 
 /// An identity as the plan file keeps it: `<volume serial, 16 hex>:<file id, 32 hex>`.
-fn id_text(id: (u64, [u8; 16])) -> String {
+pub(crate) fn id_text(id: (u64, [u8; 16])) -> String {
     let mut s = format!("{:016x}:", id.0);
     for b in id.1 {
         s.push_str(&format!("{b:02x}"));
@@ -1701,23 +2681,35 @@ macro_rules! o {
     ($($k:literal : $v:expr),* $(,)?) => { J::obj(vec![$(($k, J::from($v))),*]) };
 }
 
-fn shown(c: &Checked) -> J {
+pub(crate) fn shown(c: &Checked) -> J {
     path_j(&c.shown())
 }
 
-fn path_j(p: &Path) -> J {
+pub(crate) fn path_j(p: &Path) -> J {
     J::Str(core::lossy_os(p.as_os_str()).0)
 }
 
 /// A judge's refusal of a source in a reader's words: a source is read, never written, so the
 /// guard's "whether VibeCopy may write there" is not its sentence (COPY-N-6).
-fn source_refused(given: &Path, r: Refused) -> Failure {
+pub(crate) fn source_refused(given: &Path, r: Refused) -> Failure {
     match r {
         Refused::Path(Refusal::UnknownFolder) => Failure::refused("The source path could not be opened to tell what is there, so nothing was done.", "unknown_folder").with_path(given),
         other => refused("source", given, other),
     }
 }
 
+/// VibeCopy's own folders as the plan's paths spell them (long form; their final paths too when
+/// they are there).
+pub(crate) fn own_long(svc: &Services) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for o in [&svc.paths.config, &svc.paths.local_data] {
+        v.push(crate::paths::long(o));
+        if let Ok(c) = std::fs::canonicalize(o) {
+            v.push(c);
+        }
+    }
+    v
+}
 /// Where VibeCopy's own folders would be among the targets of a copy into `dest` (a destination
 /// that holds them, COPY-N-4): each own folder `dest` holds, as the same path below `dest`. Found by
 /// the folders themselves where they are there (their final paths), by text where not yet.
@@ -1793,6 +2785,15 @@ fn plan(a: &PlanArgs, svc: &Services) -> core::Outcome<J> {
         {
             return core::Outcome::fail(Failure::refused("A source is already in the destination folder, so its copy would land on itself.", "same_folder").with_path(given));
         }
+        // A move deletes its originals: never inside VibeCopy's own folders or a system folder.
+        let folder = if *what == What::Folder { Some(s.clone()) } else { s.parent() };
+        if a.mv
+            && let Some(f) = folder
+            && let Some(r) = Protected::new(svc.own(), true).refuses(&f)
+        {
+            let state = if r == Refusal::SystemFolder { "system_folder" } else { "own_folder" };
+            return core::Outcome::fail(Failure::refused("A source of this move is inside VibeCopy's own folders or a system folder, whose files the command line never deletes, so nothing was done.", state).with_path(given));
+        }
     }
     let checked: Vec<Checked> = sources.iter().map(|(c, _)| c.clone()).collect();
     let planned = work_out(svc, &checked, &dest, &own, a.policy, &a.excludes, deadline);
@@ -1859,15 +2860,16 @@ fn plan(a: &PlanArgs, svc: &Services) -> core::Outcome<J> {
                 // SAFETY: a plain query of this process's id.
                 let pid = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() };
                 let id = format!("{:015}-{:05}", made.max(0), pid % 100_000);
-                let file = PlanFile {
+                let mut file = PlanFile {
                     app: APP_NAME.into(),
                     format: PLAN_FORMAT,
                     id: id.clone(),
                     made,
-                    mode: "copy".into(),
+                    mode: if a.mv { "move" } else { "copy" }.into(),
                     verify: a.verify,
                     if_exists: a.if_exists.into(),
                     dest: dest.as_path().to_path_buf(),
+                    dest_id: (svc.id)(dest.as_path()).map(id_text),
                     dest_volume: volume,
                     sources: checked.iter().map(|c| c.as_path().to_path_buf()).collect(),
                     source_ids: checked.iter().map(|c| (svc.id)(c.as_path()).map(id_text)).collect(),
@@ -1888,11 +2890,14 @@ fn plan(a: &PlanArgs, svc: &Services) -> core::Outcome<J> {
                             action: r.act.word().into(),
                             there: r.there,
                             there_id: r.there_id.map(id_text),
+                            id: r.id.map(id_text),
                             to: r.to.as_ref().map(PathBuf::from),
                             note: r.note.map(str::to_string),
                         })
                         .collect(),
+                    digest: None,
                 };
+                file.digest = Some(cw::plan_digest(&file));
                 let written = serde_json::to_vec(&file).map_err(|e| e.to_string()).and_then(|body| write_plan(&held, &id, &body).map_err(|e| core::os_words(&e)));
                 match written {
                     Ok(()) => {
@@ -1947,6 +2952,7 @@ fn plan(a: &PlanArgs, svc: &Services) -> core::Outcome<J> {
             ("refusals", J::Arr(refusals.iter().map(|s| J::from(*s)).collect())),
             ("sources", J::Arr(checked.iter().map(shown).collect())),
             ("dest", shown(&dest)),
+            ("mode", J::from(if a.mv { "move" } else { "copy" })),
             ("verify", a.verify.into()),
             ("if_exists", a.if_exists.into()),
             ("counts", counts),
@@ -2034,7 +3040,8 @@ fn plan_summary(a: &PlanArgs, rows: &[Row], s: &Said) -> String {
     if replace > s.replace_listed {
         out.push_str(&format!("Only {} of the {} files it would replace are listed. ", count(s.replace_listed), count(replace)));
     }
-    let main = format!("copying {} ({}) to {to} would add {} new", f(s.files), b(s.bytes), count(n(Act::Copy)));
+    let verb = if a.mv { "moving" } else { "copying" };
+    let main = format!("{verb} {} ({}) to {to} would add {} new", f(s.files), b(s.bytes), count(n(Act::Copy)));
     if out.is_empty() || out.ends_with(". ") {
         let mut c = main.chars();
         out.extend(c.next().map(|x| x.to_ascii_uppercase()));
