@@ -48,10 +48,10 @@ advice.
 
 | Command | What it does |
 |---|---|
-| `plan <source>... --to <folder> [--move] [--if-exists ask\|skip\|keep-both\|overwrite\|overwrite-older] [--verify\|--no-verify] [--exclude <pattern>]... [--limit N] [--max <time>]` | What copying (or moving) would do, without changing anything: each file and folder as a row (new, replace, keep both, skip, ask, blocked, unreadable), the files that would replace one already there first, how much would be written and whether it fits. The plan is saved under an id in VibeCopy's own data folder |
-| `apply <plan id> [--move] [--verify] [--limit N] [--max <time>]` | Carries out that plan, once, exactly as planned: each row done as the plan says, or not at all (`changed`) when its source or target is no longer what the plan saw. Answers with the run's id |
-| `start apply <plan id>` / `start resume <run>`, `status <run>`, `stop <run>`, `runs` | The same in the background, for a copy that outlasts a caller's timeout: progress (rows, bytes, the file being copied), a stop that pauses inside the file, the list of runs |
-| `resume <run or plan id> [--move] [--retry-failed]` | Carries on with a run that was paused (its time limit, a stop), cut short (a kill, the PC off) or stopped by a destination that went |
+| `plan <source>... --to <folder> [--move] [--if-exists ask\|skip\|keep-both\|overwrite\|overwrite-older] [--set <path>=skip\|keep-both\|overwrite]... [--download-online] [--verify\|--no-verify] [--exclude <pattern>]... [--items N] [--limit N] [--max <time>]` | What copying (or moving) would do, without changing anything: each file and folder as a row (new, replace, keep both, skip, ask, blocked, unreadable), the files that would replace one already there first, how much would be written and whether it fits. The plan is saved under an id in VibeCopy's own data folder |
+| `apply <plan id> [--verify] [--limit N] [--max <time>]` | Carries out that plan, once, exactly as planned: each row done as the plan says, or not at all (`changed`) when its source or target is no longer what the plan saw. Answers with the run's id |
+| `start plan ...` / `start apply <plan id>` / `start resume <run>`, `status <run>`, `stop <run>`, `runs` | The same in the background, for a look or a copy that outlasts a caller's timeout: progress (items looked at; rows, bytes, the file being copied), a stop that pauses inside the file, the list of runs |
+| `resume <run or plan id> [--retry-failed]` | Carries on with a run that was paused (its time limit, a stop), cut short (a kill, the PC off) or stopped by a destination that went |
 | `discard <run>` | Ends a paused or cut-short run: its temporary files go, what it copied stays |
 | `undo <run>` | Takes a copy run back: deletes exactly the files and folders that run made, each only if it is still as made |
 | `history [<run>]` | The command line's copy runs, newest first; with an id, its rows |
@@ -59,24 +59,26 @@ advice.
 | `help`, `version` | Every command, option, default, example and result field; the app, its version, the contract version (2) and `elevated` |
 
 Copying is two steps on purpose. `plan` changes nothing and says exactly what would happen; a file
-already at the destination is never decided for you: with `--if-exists ask` (the default) the plan
-is not `ready` until you pick a rule, and `apply` refuses such a question (`needs_window`: it is
-the window's). `apply` takes only a plan id and trusts nothing in the plan file: the destination and
-every source are judged and walked again and must be the very folders and files the plan saw (by
-identity, not by name), the free space is measured again, and each row is checked right before it is
-done (the source file's identity, size and time; the target absent as it was, or, for a replace,
-the very same file, held open with no write sharing while it is compared and replaced in one step,
-and proved replaced afterwards). Each row's action is decided again from the plan's rule and the
-facts the plan recorded and must be the plan's (a replace only under `overwrite` or
-`overwrite-older`); the plan's mode, rule, verify, sources and destination are bound by a digest
-kept in the plan file, in apply's mark and in the run's record (an edited plan is `plan_damaged`, an
-edited run record `run_damaged`). A plan is applied once and expires after 30 days. A move is
-carried out only when `apply` (and `resume`) is given `--move` again: the dangerous mode is never
-taken from a file alone (`mode_mismatch`). `--move` deletes each original only after its copy is in
-place and checked (verify is on for moves unless `--no-verify`), and only while the original is
-still exactly the file its copy read (identity, size, modified and change time; after a resume,
-hashed again against the copy); it never moves by a rename: always copy, check, then delete. `undo` is for copies only: a move's way back is another move, and a replaced file is
-gone, so a run that moved or whose plan could replace is not undone here.
+already at the destination is decided by the rule you give (`--if-exists`) or by its own answer
+(`--set Photos\2026\a.jpg=overwrite`, as the window's per-file question), and with `--if-exists ask`
+(the default) a file with no answer keeps the plan from being `ready`. `apply` takes only a plan id
+and trusts nothing in the plan file: the destination and every source are judged and reached again
+and must be the very folders and files the plan saw (by identity, not by name), the free space is
+measured again, and each row is checked right before it is done (the source file's identity, size
+and time; the target absent as it was, or, for a replace, the very same file, held open with no
+write sharing while it is compared and replaced in one step, and proved replaced afterwards). Each
+row's action is decided again from the plan's rule, the row's own answer and the facts the plan
+recorded and must be the plan's; the plan's mode, rule, answers, verify, sources and destination are
+bound by a digest kept in the plan file, in apply's mark and in the run's record (an edited plan is
+`plan_damaged`, an edited run record `run_damaged`). A plan is applied once and expires after 30
+days. A plan made with `--move` moves: `apply` does what the plan says (`--move` on apply's line is
+not needed, and is refused for a plan that copies). On one drive a move renames each file or folder
+into place, as the window does (a folder goes whole only when it holds exactly what the plan moves);
+across drives it deletes each original only after its copy is in place and checked (verify is on for
+moves unless `--no-verify`), and only while the original is still exactly the file its copy read
+(identity, size, modified and change time; after a resume, hashed again against the copy). `undo`
+is for copies only: a move's way back is another move, and a replaced file is gone, so a run that
+moved or whose plan could replace (its rule, or a file's own overwrite answer) is not undone here.
 
 Everything at the destination is made by handle, never by a path again and never through a link: a
 junction or symbolic link met there is `blocked`, a name a Windows path cannot hold (a reserved
@@ -84,30 +86,39 @@ device name like `CON`, a trailing dot or space) is `bad_name`, never "fixed up"
 into a temporary file made new beside its target (its name written to the run's journal first),
 with its alternate data streams (the Mark of the Web among them), extended attributes, attributes and
 modified time as the window's copy carries them (compression and sparseness are not carried; a file
-whose extended attributes cannot be carried over is noted `ea_not_copied`, and in a move keeps its
-original), then renamed into place; a file that changes while it is read is
+whose extended attributes or streams the destination cannot keep is noted `ea_not_copied` or
+`streams_not_copied`, and in a move keeps its original), then renamed into place; a file that changes while it is read is
 `changed_while_reading`. A kill at any moment leaves at most temporary files the journal names, and
 the next `resume`, `discard` or `undo` removes them (only names exactly of that run's pattern; one no
 journal line names is counted `temps_unlisted` and removed only when it was made in the run's own
 time). `undo` removes only files the plan says were not there and that this run recorded making. Two runs never write into one folder at once
-(`busy`). Files kept online only (OneDrive) and encrypted files are not copied by the command line
-(`online_only`, `encrypted`); the window copies them. `apply` copies only between this PC's own
-disks: a source or destination on a network share or mapped drive is `needs_window` (`plan` still
-previews it).
+(`busy`). Files kept online only (OneDrive) are copied when the plan says `--download-online` (their
+cloud client downloads each as it is read, as with the window's copy); otherwise they are left
+(`online_only`). An encrypted (EFS) file is read as you can read it and written into a copy made
+encrypted for you, as the window's copy does; where the destination cannot keep it encrypted it is
+not copied (`encrypted`).
 
-It contacts no other machine itself. `plan` reads a source or destination on a mapped network
-drive, or on a share whose server has a drive letter mapped to it, as any folder (network traffic to
-that server only); any other `\\server\share` path is refused before anything opens it
-(`unknown_server`), and so is every device spelling. Links and junctions inside a source are listed
-and never followed; a source or destination that is a link, or reached through one, is refused
-(`link`). A destination inside a source, the same folder as a source's own folder, or inside
-Windows, Program Files, a Startup folder or VibeCopy's own folders is refused, judged by the
-folders themselves (a junction or another spelling of the same folder included). A destination that
+Shares and mapped drives work as this PC's disks do, to and from: `plan` takes a `\\server\share\...`
+you type (as the window's destination box does) or a mapped drive, and `apply` opens the share's
+root and does everything below it by handle, never through a link. Where the server gives no file
+ids, folders and files there are proved by name, size and time instead. The only machines contacted
+are the shares you name (network traffic to that server, with your sign-in); a share path read from
+anywhere else, the verbatim `\\?\UNC\` form, `@SSL` and port forms and every device spelling are
+refused before anything opens them. Links and junctions inside a source are listed and never
+followed; a source or destination that is a link, or reached through one, is refused (`link`). A
+destination that is not there yet is made by `apply`, folder by folder by handle below its nearest
+folder that is there (that folder judged as a destination is; `undo` removes the folders it made
+when they are empty). A destination inside a source, or inside VibeCopy's own folders, is refused;
+Windows and Program Files are refused unless the shell is already elevated (then they are taken, as
+the window takes them; it never elevates itself), and a Startup folder always (`system_folder`),
+judged by the folders themselves (a junction or another spelling of the same folder included). A
+copy into a source's own folder makes "(2)" copies beside it, as the window does. A destination that
 holds VibeCopy's own folders (`C:\`, your profile folder) is fine: a row that would land in them is
-skipped. The look stops at `--max` (110 s by default), after 200 000 items or 256 folder levels:
-then the answer is `partial`, exact for what it found, and the plan is not saved. `--exclude`
-patterns are matched while each folder is listed, and an excluded folder is never looked into.
-More than 10 000 files that would be replaced: the first 10 000 are listed and the plan is not ready.
+skipped. The look stops at `--max` (110 s by default, up to 10 minutes; `start plan` up to a day),
+after 200 000 items (`--items`, up to 5 000 000) or 256 folder levels: then the answer is
+`partial`, exact for what it found, and the plan is not saved. `--exclude` patterns are matched
+while each folder is listed, and an excluded folder is never looked into. More than 10 000 files
+that would be replaced: the first 10 000 are listed (`--limit` lists more), every one is in the plan.
 `apply` and `resume` stop between two files at `--max` (a file once begun is finished) (110 s by default, up to 10 minutes; under
 `start`, up to a day): the run is then paused and `resume` carries on. File names are only ever row
 paths, exact; the summary never names a file. The window's queue and the command line's runs are

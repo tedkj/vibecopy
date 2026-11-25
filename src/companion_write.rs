@@ -3,19 +3,23 @@
 //! the background plumbing are `companion.rs`'s; this module carries out a saved plan.
 //!
 //! THE PLAN BINDS, apply re-proves. A plan file is input: read capped from the app's own plans
-//! folder held as itself, by its id only, format 2 only, at most 30 days old, applied once (a mark
+//! folder held as itself, by its id only, format 3 only, at most 30 days old, applied once (a mark
 //! `<plan>.applied` made no-replace before the first change). Then every source root and the
-//! destination are judged again by the plan's own judge (the path rule, every step looked at as
-//! itself) and walked by the guard (`walk`, junctions onto a local disk judged by their target),
-//! and their identities compared with the plan's (`source_ids`, `dest_id`, `dest_volume`); the
-//! refused combinations (inside a source, the same folder, VibeCopy's own folders, system folders)
-//! are judged again on the folders themselves; the free space is measured again. A destination or
-//! source on a share or a mapped drive is `needs_window`: the walk that makes the by-handle copy
-//! possible is for this PC's own disks. Per row, right before it is done: the source file opened as
-//! itself must be the plan's file (identity, size, modified time), and the target must be what the
-//! plan saw (absent: still absent; a file to replace: the same identity, size and time), else the
-//! row is `changed` and nothing is done to it. A row replaces a file only under the plan's own
-//! answer for that row; a plan with an `ask` row is `needs_window`.
+//! destination are judged again by the plan's own judge (the path rule on the plan's own paths,
+//! a share only on a server the plan names or one mapped now; every step looked at as itself) and
+//! reached again (`reach`: on this PC's disks the guard's `walk`, junctions onto a local disk
+//! judged by their target; on a share or a mapped drive from the share's root by handle, name by
+//! name, a link refused), and their identities compared with the plan's (`source_ids`, `dest_id`,
+//! `dest_volume`; equal also when the server gives none at both times); the refused combinations
+//! (inside a source, a move into the same folder, VibeCopy's own folders, system folders) are
+//! judged again on the folders themselves; the free space is measured again. A destination the
+//! plan says is missing is made first, folder by folder by handle under its nearest folder that was
+//! there (`make_dest`, proved by identity, each in the journal before it is made). Per row, right
+//! before it is done: the source file opened as itself must be the plan's file (identity, size,
+//! modified time), and the target must be what the plan saw (absent: still absent; a file to
+//! replace: the same identity, size and time), else the row is `changed` and nothing is done to
+//! it. A row replaces a file only under the plan's own answer for that row (its rule, or its own
+//! `--set` answer); a plan with a row still asking is `not_ready`.
 //!
 //! NEVER THROUGH A LINK, NEVER OUTSIDE. Every folder of the destination tree is reached from the
 //! destination folder's handle (the guard's walk, identity compared with the plan's) by relative
@@ -25,9 +29,12 @@
 //! `FileRenameInformation` with `RootDirectory`, `FileDispositionInfo` on the file's own handle),
 //! never a path again. Names come from the source listing: a reserved device name, a trailing dot or
 //! space, a colon, a control character or over 255 characters is `not_done` / `bad_name`, never
-//! fixed up. Source files are opened as themselves too (a link, an online-only placeholder and an
-//! encrypted file are not copied: `changed`, `online_only`, `encrypted`) and read shared every way,
-//! so the person keeps using them.
+//! fixed up. Source files are opened as themselves too (a link is not copied: `changed`; an
+//! online-only placeholder only when the plan says `--download-online`, its data then read through a
+//! second handle on that same file so its cloud client brings it; an encrypted file is read as this
+//! user can read it and written into a temporary file made encrypted for this user, as the window's
+//! copy does) and read shared every way, so the person keeps using them. A share works the same way:
+//! every open, rename and delete is relative to a folder handle there.
 //!
 //! ATOMIC PER FILE. A file is copied into `.vibecopy-<run>-<16 random hex>.part` made new
 //! (FILE_CREATE) by the destination folder's handle, its name written to the run's journal BEFORE it
@@ -44,12 +51,18 @@
 //! leaves at most temporary files the journal names; `resume`, `discard` and `undo` remove them
 //! first (only a regular file with one name, and the identity the journal recorded when it has one).
 //!
-//! A MOVE is copy, verify (on by default), place, then delete the original: only when the window's
-//! own rule says so (`move_::may_delete_source`: copied, placed, size and time equal, hashed alike
-//! when verify is on, and the original unchanged since it was read, looked at again on a handle
-//! opened for deleting it). An original that cannot go is said (`source_kept`); the copy stays.
-//! Emptied source folders are removed only when empty and only when they are the plan's folders
-//! by identity. Always copy then delete, also on one drive (the window renames there).
+//! A MOVE on one drive renames, as the window does (`run::Run::folder`/`copy_file`'s
+//! `try_rename`): a folder the destination does not have goes whole, a file goes by itself (over
+//! the plan's file to replace, held as a replace is); each source opened as itself on a handle that
+//! can rename it and proved the plan's, the rename by handle into the destination folder held open,
+//! a "rename started" line in the journal first and a "renamed" line after (a kill between is
+//! settled by the target's identity). What cannot be renamed (another drive: ERROR_NOT_SAME_DEVICE;
+//! a file in use) is copied. A copy-move is copy, verify (on by default), place, then delete the
+//! original: only when the window's own rule says so (`move_::may_delete_source`: copied, placed,
+//! size and time equal, hashed alike when verify is on, and the original unchanged since it was
+//! read, looked at again on a handle opened for deleting it). An original that cannot go is said
+//! (`source_kept`); the copy stays. Emptied source folders are removed only when empty and only when
+//! they are the plan's folders by identity.
 //!
 //! THE RUN RECORD is the truth for undo, resume and discard: `<local_data>\copies\<run>.json` (the
 //! run's head, rewritten whole by the guard's own-folder writer) and `<run>.log<N>` (one journal per
@@ -68,7 +81,7 @@
 
 use crate::cli_core::{self as core, Failure, J};
 use crate::cli_guard::{self as guard, Checked, OwnFolder, Protected, Refusal};
-use crate::companion::{self as comp, Judge, PlanFile, Refused, Services, SessionPlaces, What};
+use crate::companion::{self as comp, Judge, PlanFile, Refused, Services, TypedPlaces, What};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -90,12 +103,12 @@ macro_rules! obj {
 pub const COPIES: &str = "copies";
 /// The run head's format.
 pub const HEAD_FORMAT: u32 = 1;
-/// The largest plan file read (200 000 rows of long paths).
-pub const PLAN_CAP: u64 = 256 << 20;
+/// The largest plan file read (5 000 000 rows, `--items` at its most, of long paths).
+pub const PLAN_CAP: u64 = 2 << 30;
 /// The largest run head read.
 pub const HEAD_CAP: u64 = 1 << 20;
-/// The most journal bytes of one run read (all its attempts together).
-pub const JOURNAL_CAP: u64 = 256 << 20;
+/// The most journal bytes of one run read (all its attempts together; some 500 bytes a file row).
+pub const JOURNAL_CAP: u64 = 4 << 30;
 /// Runs `history` lists by default.
 pub const HISTORY_LIMIT: usize = 20;
 /// Rows apply lists by default (rows not done first).
@@ -193,6 +206,12 @@ fn one_name(name: &[u16]) -> bool {
 /// (`NtCreateFile` with `RootDirectory`): never a path, never a lookup from the drive again, and
 /// never a name that is not one plain name (`one_name`; STATUS_OBJECT_NAME_INVALID otherwise).
 pub(crate) fn nt_open(root: HANDLE, name: &[u16], access: u32, share: u32, disposition: u32, options: u32) -> Result<OwnedHandle, i32> {
+    nt_open_as(root, name, access, share, disposition, options, A_NORMAL)
+}
+
+/// `nt_open` with the attributes a file made new gets (`A_ENCRYPTED`: made encrypted for this user,
+/// as the window's copy makes the copy of an encrypted file).
+fn nt_open_as(root: HANDLE, name: &[u16], access: u32, share: u32, disposition: u32, options: u32, attrs: u32) -> Result<OwnedHandle, i32> {
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows_sys::Wdk::Storage::FileSystem::NtCreateFile;
     use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, UNICODE_STRING};
@@ -207,12 +226,18 @@ pub(crate) fn nt_open(root: HANDLE, name: &[u16], access: u32, share: u32, dispo
     let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
     let mut h: HANDLE = std::ptr::null_mut();
     // SAFETY: the name and attributes live across the call; the handle is owned below.
-    let status = unsafe { NtCreateFile(&mut h, access, &oa, &mut io, std::ptr::null(), A_NORMAL, share, disposition, options, std::ptr::null(), 0) };
+    let status = unsafe { NtCreateFile(&mut h, access, &oa, &mut io, std::ptr::null(), attrs, share, disposition, options, std::ptr::null(), 0) };
     if status < 0 {
         return Err(status);
     }
     // SAFETY: a handle just made, owned by nothing else.
     Ok(unsafe { OwnedHandle::from_raw_handle(h as _) })
+}
+
+/// IO_REPARSE_TAG_CLOUD and its sixteen provider variants (IO_REPARSE_TAG_CLOUD_1..F: the
+/// variant in bits 12-15).
+fn cloud_tag(tag: u32) -> bool {
+    tag & 0xFFFF_0FFF == 0x9000_001A
 }
 
 /// What a handle says of itself.
@@ -510,10 +535,15 @@ fn units(s: &OsStr) -> Vec<u16> {
 /// head; every later step compares all three.
 pub(crate) fn plan_digest(p: &PlanFile) -> String {
     let repr = |x: &Path| serde_json::to_value(crate::paths::serde_path::to_repr(x.as_os_str())).unwrap_or(serde_json::Value::Null);
+    // Each row's own answer, by its place: an answer edited in turns a skip into a replace as surely
+    // as an edited rule would.
+    let answers: Vec<serde_json::Value> = p.rows.iter().filter_map(|r| r.answer.as_ref().map(|a| serde_json::json!([repr(&r.rel), a]))).collect();
     let v = serde_json::json!({
         "app": p.app, "format": p.format, "id": p.id, "made": p.made, "mode": p.mode, "if_exists": p.if_exists, "verify": p.verify,
         "dest": repr(&p.dest), "dest_id": p.dest_id, "dest_volume": p.dest_volume,
         "sources": p.sources.iter().map(|s| repr(s)).collect::<Vec<_>>(), "source_ids": p.source_ids, "excludes": p.excludes,
+        "download": p.download, "dest_base": p.dest_base.as_deref().map(repr), "dest_base_id": p.dest_base_id,
+        "dest_make": p.dest_make.iter().map(|n| repr(n)).collect::<Vec<_>>(), "answers": answers,
     });
     let text = serde_json::to_vec(&v).unwrap_or_default();
     crate::verify::sha256(&text).map(|d| crate::verify::hex(&d)).unwrap_or_default()
@@ -540,17 +570,150 @@ pub(crate) fn parse_id(s: &str) -> Option<(u64, [u8; 16])> {
 /// folder as the destination); a symbolic link refused, and only this PC's own disks.
 const PERSON: guard::WalkRules = guard::WalkRules { junctions: true, placeholder_folders: true };
 
-/// A folder held for one folder's work: the guard's walk (the root itself) or a folder below it
-/// opened by handle.
+/// Where a judged root was reached.
+pub(crate) enum Reached {
+    /// On this PC's own disks: the guard's walk.
+    Local(guard::Walked),
+    /// On a share or a drive letter mapped to one: the last folder reached by handle from the
+    /// share's root (for a file, the folder it is in), and the names below the root.
+    Net { folder: OwnedHandle, names: Vec<OsString>, is_folder: bool },
+}
+
+impl Reached {
+    fn folder_raw(&self) -> HANDLE {
+        match self {
+            Reached::Local(w) => w.folder().map_or(std::ptr::null_mut(), |h| h.as_raw_handle() as HANDLE),
+            Reached::Net { folder, .. } => raw(folder),
+        }
+    }
+
+    fn is_folder(&self) -> bool {
+        match self {
+            Reached::Local(w) => w.is_folder(),
+            Reached::Net { is_folder, .. } => *is_folder,
+        }
+    }
+
+    fn last_name(&self) -> Option<OsString> {
+        match self {
+            Reached::Local(w) => w.names().last().cloned(),
+            Reached::Net { names, .. } => names.last().cloned(),
+        }
+    }
+
+    /// Where its free space is asked: the walked path on this PC (a junction's target included),
+    /// the judged path on a share.
+    fn space_at(&self, judged: &Checked) -> PathBuf {
+        match self {
+            Reached::Local(w) => w.as_path().to_path_buf(),
+            Reached::Net { .. } => judged.as_path().to_path_buf(),
+        }
+    }
+}
+
+/// ASCII letters compared case-blind, every other unit exactly.
+fn eq_ci(a: u16, b: u16) -> bool {
+    let low = |c: u16| if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) { c + 32 } else { c };
+    low(a) == low(b)
+}
+
+pub(crate) fn starts_ci(v: &[u16], pre: &str) -> bool {
+    let p: Vec<u16> = pre.encode_utf16().collect();
+    v.len() >= p.len() && v.iter().zip(&p).all(|(a, b)| eq_ci(*a, *b))
+}
+
+/// Whether a drive letter leads to another machine: its type is remote, or Windows' drive table
+/// (read locally, nothing contacted) names a network redirector for it (a mapped drive, WebDAV, a
+/// `subst` onto a share).
+fn remote_letter(l: u16) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let root = [l, u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: a NUL-ended root path.
+    if unsafe { GetDriveTypeW(root.as_ptr()) } == 4 {
+        return true;
+    }
+    comp::dos_target(l).is_some_and(|t| starts_ci(&t, r"\??\UNC\") || starts_ci(&t, r"\Device\Mup\") || String::from_utf16_lossy(&t).to_ascii_lowercase().contains("redirector"))
+}
+
+/// Whether a judged path is on another machine (`Services::net`): a share (`\\?\UNC\server\share\..`)
+/// or a drive letter that leads to one; then the share's root as it is opened (`\\?\UNC\server\share\`,
+/// `\\?\Z:\`) and the names below it. A path on this PC (or one that only leads to a share through a
+/// junction on a local disk: the guard's walk refuses that) is None.
+pub fn net_parts(c: &Checked) -> Option<(PathBuf, Vec<OsString>)> {
+    const BSL: u16 = b'\\' as u16;
+    let v: Vec<u16> = c.as_path().as_os_str().encode_wide().collect();
+    let split = |rest: &[u16]| -> Vec<OsString> { rest.split(|&u| u == BSL).filter(|p| !p.is_empty()).map(OsString::from_wide).collect() };
+    if starts_ci(&v, r"\\?\UNC\") {
+        let mut it = v[8..].splitn(3, |&u| u == BSL);
+        let (server, share) = (it.next()?, it.next()?);
+        if server.is_empty() || share.is_empty() {
+            return None;
+        }
+        let rest = it.next().unwrap_or(&[]);
+        let root: Vec<u16> = [r"\\?\UNC\".encode_utf16().collect(), server.to_vec(), vec![BSL], share.to_vec(), vec![BSL]].concat();
+        return Some((PathBuf::from(OsString::from_wide(&root)), split(rest)));
+    }
+    let letter = v.len() >= 6 && starts_ci(&v, r"\\?\") && v[4] < 128 && (v[4] as u8).is_ascii_alphabetic() && v[5] == u16::from(b':') && (v.len() == 6 || v[6] == BSL);
+    if letter && remote_letter(v[4]) {
+        let root: Vec<u16> = [r"\\?\".encode_utf16().collect(), vec![v[4], u16::from(b':'), BSL]].concat();
+        return Some((PathBuf::from(OsString::from_wide(&root)), split(v.get(7..).unwrap_or(&[]))));
+    }
+    None
+}
+
+/// A judged root reached as itself: on this PC's own disks by the guard's walk (`PERSON`); on a
+/// share, or a drive letter mapped to one (`Services::net`), by handle from the share's root
+/// (`Services::net_open`), each name below it opened as itself relative to the one above
+/// (`open_child_dir`): a link of any kind refused, never followed, an odd name refused, as the
+/// guard's walk refuses them. A path that only leads to a share through a junction on a local disk
+/// stays the guard's refusal (`network`).
+pub(crate) fn reach(svc: &Services, c: &Checked) -> Result<Reached, guard::WalkRefusal> {
+    use guard::WalkRefusal as W;
+    let Some((root, parts)) = (svc.net)(c) else { return guard::walk(c, PERSON).map(Reached::Local) };
+    let os = |e: &std::io::Error| W::Os(e.raw_os_error().unwrap_or(0) as u32);
+    let mut cur = (svc.net_open)(&root).map_err(|e| match e.raw_os_error() {
+        _ if comp::not_there(&e) => W::Missing { at: 0 },
+        Some(267) => W::NotAFolder,
+        None => W::Device,
+        Some(_) => os(&e),
+    })?;
+    let n = parts.len();
+    for (k, name) in parts.iter().enumerate() {
+        match open_child_dir(raw(&cur), name) {
+            Ok(h) => cur = h,
+            Err(Open::NotFolder) if k + 1 == n => {
+                let f = nt_open(raw(&cur), &units(name), READ_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS).map_err(|s| match s {
+                    ST_NAME_NOT_FOUND | ST_PATH_NOT_FOUND => W::Missing { at: k },
+                    ST_NAME_INVALID => W::OddName,
+                    s => W::Os(dos(s) as u32),
+                })?;
+                if info(raw(&f)).map_err(|e| os(&e))?.is_link() {
+                    return Err(W::Link);
+                }
+                return Ok(Reached::Net { folder: cur, names: parts, is_folder: false });
+            }
+            Err(Open::Link) => return Err(W::Link),
+            Err(Open::Missing) => return Err(W::Missing { at: k }),
+            Err(Open::NotFolder) => return Err(W::NotAFolder),
+            Err(Open::Io(e)) if e.raw_os_error() == Some(123) => return Err(W::OddName),
+            Err(Open::Io(e)) => return Err(os(&e)),
+            Err(Open::Root(_)) => return Err(W::Device),
+        }
+    }
+    Ok(Reached::Net { folder: cur, names: parts, is_folder: true })
+}
+
+/// A folder held for one folder's work: a root reached (`reach`) or a folder below it opened by
+/// handle.
 enum FolderH {
-    Root(guard::Walked),
+    Root(Reached),
     Below(OwnedHandle),
 }
 
 impl FolderH {
     fn raw(&self) -> HANDLE {
         match self {
-            FolderH::Root(w) => w.folder().map_or(std::ptr::null_mut(), |h| h.as_raw_handle() as HANDLE),
+            FolderH::Root(r) => r.folder_raw(),
             FolderH::Below(h) => raw(h),
         }
     }
@@ -590,24 +753,40 @@ fn open_child_dir(parent: HANDLE, name: &OsStr) -> Result<OwnedHandle, Open> {
     Ok(h)
 }
 
-/// A root (the destination, or a source folder) judged and walked again, its identity the plan's.
+/// A root (the destination, or a source) judged and reached again, its identity the plan's.
 pub(crate) struct Root {
     pub checked: Checked,
+    /// Its identity as the plan has it (None: the file system gave none, on a share, then and now).
     pub id: Option<(u64, [u8; 16])>,
     pub what: What,
+    /// A source a move already renamed or emptied away (its rows are settled from the journal):
+    /// never reached again.
+    pub gone: bool,
 }
 
 impl Root {
-    /// The root walked again from its drive down (the guard's walk), its identity compared with
-    /// the plan's, then `rel` below it opened name by name, each as itself: one folder held at the
-    /// end, nothing above it.
-    fn open(&self, rel: &Path) -> Result<FolderH, Open> {
-        let w = guard::walk(&self.checked, PERSON).map_err(|r| Open::Root(if matches!(r, guard::WalkRefusal::Missing { .. }) { "gone" } else { r.word() }))?;
-        let Some(held) = w.folder() else { return Err(Open::Root("not_a_folder")) };
-        let rh = held.as_raw_handle() as HANDLE;
+    /// The folder a root is reached at: a folder root itself, a file root's folder (the file is
+    /// then opened by name relative to it, so a file kept online only is a file there too).
+    fn base(&self) -> Option<Checked> {
+        if self.what == What::File { self.checked.parent() } else { Some(self.checked.clone()) }
+    }
+
+    /// The root reached again (`reach`), its identity compared with the plan's (equal also when
+    /// the file system gives none, then and now), then `rel` below it opened name by name, each as
+    /// itself: one folder held at the end, nothing above it.
+    fn open(&self, svc: &Services, rel: &Path) -> Result<FolderH, Open> {
+        if self.gone {
+            return Err(Open::Root("gone"));
+        }
+        let base = self.base().ok_or(Open::Root("not_a_folder"))?;
+        let r = reach(svc, &base).map_err(|r| Open::Root(if matches!(r, guard::WalkRefusal::Missing { .. }) { "gone" } else { r.word() }))?;
+        if !r.is_folder() {
+            return Err(Open::Root("not_a_folder"));
+        }
+        let rh = r.folder_raw();
         // A folder root is the plan's folder; a file root's folder is the folder the file is in
         // (the file itself is judged by its row).
-        if self.what == What::Folder && (self.id.is_none() || identity(rh) != self.id) {
+        if self.what == What::Folder && identity(rh) != self.id {
             return Err(Open::Root("changed"));
         }
         let mut cur: Option<OwnedHandle> = None;
@@ -618,110 +797,212 @@ impl Root {
         }
         Ok(match cur {
             Some(h) => FolderH::Below(h),
-            None => FolderH::Root(w),
+            None => FolderH::Root(r),
         })
     }
 
-    /// A file root's own name as the volume stores it (the walk's last name).
+    /// A file root's own name, as the plan names it (opened relative to its folder by `nt_open`,
+    /// which takes only one plain name).
     fn file_name(&self) -> Option<OsString> {
-        guard::walk(&self.checked, PERSON).ok().and_then(|w| w.names().last().cloned())
+        self.checked.as_path().file_name().map(OsStr::to_os_string)
     }
+}
+
+/// A destination the plan says is missing: its nearest folder that was there, and the names to
+/// make below it.
+pub(crate) struct MakeDest {
+    pub base: Root,
+    pub names: Vec<OsString>,
 }
 
 /// The plan's destination and sources, proved again.
 pub(crate) struct Proven {
     pub dest: Root,
     pub sources: Vec<Root>,
+    /// The destination's folders to make first (`make_dest`); the destination's identity is known
+    /// once they are.
+    pub make: Option<MakeDest>,
 }
 
 /// A refusal of the destination or a source met again at apply.
 fn walk_refusal(label: &str, given: &Path, r: guard::WalkRefusal) -> Failure {
     use guard::WalkRefusal as W;
     match r {
-        W::Network | W::Device => Failure::refused(format!("The {label} is on a network share or a drive that is not this PC's own; the command line copies only between this PC's own disks (by handle, never through a link), so nothing was done. VibeCopy's window copies there."), "needs_window").with_path(given),
+        W::Network => Failure::refused(format!("The {label} is reached through a link onto another machine, which the command line does not follow, so nothing was done."), "link").with_path(given),
+        W::Device => Failure::refused(format!("The {label} is on a drive the command line cannot open folder by folder (not a disk of this PC, nor a share), so nothing was done."), "device").with_path(given),
         W::Missing { .. } => Failure::new("changed", format!("The {label} is no longer there, so nothing was done.")).with_state("gone").with_path(given),
         W::Link => Failure::refused(format!("The {label} is reached through a link that the command line does not follow, so nothing was done."), "link").with_path(given),
         other => Failure::refused(format!("The {label} could not be walked to as itself, so nothing was done."), other.word()).with_path(given),
     }
 }
 
-/// The destination and every source of the plan judged by the plan's own judge, walked by the
-/// guard, and compared with the plan by identity; the refused combinations judged again on the
-/// folders; for a move, a source inside VibeCopy's own or a system folder refused.
-pub(crate) fn prove(svc: &Services, plan: &PlanFile) -> Result<Proven, Failure> {
-    let places = SessionPlaces(svc);
+/// The servers a plan's own paths name, for its paths judged again (a share it names, or one
+/// mapped now).
+pub(crate) fn plan_places<'a>(svc: &'a Services, plan: &PlanFile) -> TypedPlaces<'a> {
+    let texts: Vec<PathBuf> = [plan.dest.clone()].into_iter().chain(plan.dest_base.clone()).chain(plan.sources.iter().cloned()).map(|p| comp::plain_form(&p)).collect();
+    TypedPlaces { svc, servers: comp::typed_servers(texts.iter().map(|p| p.as_os_str())) }
+}
+
+/// An identity the plan keeps, read back: None when it keeps none; an unreadable text is a
+/// damaged plan.
+fn plan_id(text: &Option<String>) -> Result<Option<(u64, [u8; 16])>, Failure> {
+    match text {
+        None => Ok(None),
+        Some(t) => parse_id(t).map(Some).ok_or_else(|| Failure::new("io", "The plan file is damaged.").with_state("damaged")),
+    }
+}
+
+/// The destination and every source of the plan judged by the plan's own judge (its own paths, a
+/// share only on a server the plan names or one mapped now), reached again (`reach`), and compared
+/// with the plan by identity; the refused combinations judged again on the folders; for a move, a
+/// source inside VibeCopy's own or a system folder refused. A destination to make: its nearest
+/// folder that was there is proved instead (the folders below it are `make_dest`'s). `gone_ok[k]`:
+/// source `k` may be missing (a move already renamed or emptied it away, as its journal says).
+pub(crate) fn prove(svc: &Services, plan: &PlanFile, gone_ok: &[bool]) -> Result<Proven, Failure> {
+    let places = plan_places(svc, plan);
     let judge = Judge { places: &places, cwd: &svc.cwd, look: &svc.look, probe: &*svc.probe };
     let dest_given = plan.dest.as_path();
-    let dest = match judge.judge(dest_given) {
-        Ok((c, What::Folder)) => c,
-        Ok((_, What::File)) => return Err(Failure::new("changed", "The destination is a file now, so nothing was done.").with_state("dest_changed").with_path(dest_given)),
-        Err(Refused::Missing) => return Err(Failure::new("changed", "The destination folder is no longer there, and the command line never makes it, so nothing was done.").with_state("gone").with_path(dest_given)),
-        Err(Refused::Path(Refusal::UnknownServer)) => return Err(Failure::refused("The destination is on a network server; the command line copies only between this PC's own disks, so nothing was done. VibeCopy's window copies there.", "needs_window").with_path(dest_given)),
-        Err(r) => return Err(comp::refused("destination", dest_given, r)),
-    };
+    let changed = |why: &str, state: &'static str| Failure::new("changed", why.to_string()).with_state(state).with_path(dest_given);
     let own = vec![svc.paths.config.clone(), svc.paths.local_data.clone()];
-    match Protected::new(own.clone(), true).refuses(&dest) {
-        None => {}
-        Some(Refusal::SystemFolder) => return Err(Failure::refused("The destination is inside Windows, Program Files or a Startup folder, so nothing was done.", "system_folder").with_path(dest_given)),
-        Some(r) => return Err(core::path_refusal(&comp::APP, "destination", dest_given, r)),
-    }
-    let walked = guard::walk(&dest, PERSON).map_err(|r| walk_refusal("destination", dest_given, r))?;
-    let held = walked.folder().ok_or_else(|| Failure::new("changed", "The destination is not a folder now, so nothing was done.").with_state("dest_changed").with_path(dest_given))?;
-    let dest_id = plan.dest_id.as_deref().and_then(parse_id);
-    let now_id = identity(held.as_raw_handle() as HANDLE);
-    if dest_id.is_none() || now_id != dest_id {
-        return Err(Failure::new("changed", "The destination folder is not the folder the plan was made for (another folder now has its name, or it was moved), so nothing was done.").with_state("dest_changed").with_path(dest_given));
-    }
-    if plan.dest_volume.is_some() && now_id.map(|i| i.0) != plan.dest_volume {
-        return Err(Failure::new("changed", "The destination's drive is not the one the plan was made for, so nothing was done.").with_state("dest_changed").with_path(dest_given));
-    }
-    drop(walked);
+    let (dest, make) = if plan.dest_make.is_empty() {
+        let dest = match judge.judge(&comp::plain_form(dest_given)) {
+            Ok((c, What::Folder)) => c,
+            Ok((_, What::File)) => return Err(changed("The destination is a file now, so nothing was done.", "dest_changed")),
+            Err(Refused::Missing) => return Err(changed("The destination folder is no longer there, so nothing was done.", "gone")),
+            Err(r) => return Err(comp::refused("destination", dest_given, r)),
+        };
+        if let Some(f) = comp::dest_refused(svc, &dest, "destination", dest_given) {
+            return Err(f);
+        }
+        let r = reach(svc, &dest).map_err(|r| walk_refusal("destination", dest_given, r))?;
+        if !r.is_folder() {
+            return Err(changed("The destination is not a folder now, so nothing was done.", "dest_changed"));
+        }
+        let want = plan_id(&plan.dest_id)?;
+        let now_id = identity(r.folder_raw());
+        if now_id != want {
+            return Err(changed("The destination folder is not the folder the plan was made for (another folder now has its name, or it was moved), so nothing was done.", "dest_changed"));
+        }
+        if plan.dest_volume.is_some() && now_id.map(|i| i.0) != plan.dest_volume {
+            return Err(changed("The destination's drive is not the one the plan was made for, so nothing was done.", "dest_changed"));
+        }
+        (Root { checked: dest, id: want, what: What::Folder, gone: false }, None)
+    } else {
+        // A destination to make: its nearest folder that was there, judged, reached and proved; the
+        // names below it each one plain name a folder can have; the whole path the base and those
+        // names (a plan is one or the other, never both).
+        let damaged = || Failure::new("io", "The plan file is damaged.").with_state("damaged");
+        let base_given = plan.dest_base.as_deref().ok_or_else(damaged)?;
+        let base = match judge.judge(&comp::plain_form(base_given)) {
+            Ok((c, What::Folder)) => c,
+            Ok((_, What::File)) => return Err(changed("The folder the destination is made in is a file now, so nothing was done.", "dest_changed")),
+            Err(Refused::Missing) => return Err(changed("The folder the destination is made in is no longer there, so nothing was done.", "gone")),
+            Err(r) => return Err(comp::refused("destination", base_given, r)),
+        };
+        if let Some(f) = comp::dest_refused(svc, &base, "destination", dest_given) {
+            return Err(f);
+        }
+        let r = reach(svc, &base).map_err(|r| walk_refusal("destination", dest_given, r))?;
+        if !r.is_folder() {
+            return Err(changed("The folder the destination is made in is not a folder now, so nothing was done.", "dest_changed"));
+        }
+        let want = plan_id(&plan.dest_base_id)?;
+        let now_id = identity(r.folder_raw());
+        if now_id != want || (plan.dest_volume.is_some() && now_id.map(|i| i.0) != plan.dest_volume) {
+            return Err(changed("The folder the destination is made in is not the folder the plan was made for, so nothing was done.", "dest_changed"));
+        }
+        drop(r);
+        let names: Vec<OsString> = plan.dest_make.iter().map(|n| n.as_os_str().to_os_string()).collect();
+        if names.len() > comp::MAKE_DEST_MAX || names.iter().any(|n| !crate::paths::plain_name(n) || bad_name(n)) {
+            return Err(damaged());
+        }
+        let full = guard::check_path(&comp::plain_form(dest_given), &svc.cwd, &places).map_err(|r| comp::refused("destination", dest_given, Refused::Path(r)))?;
+        let mut built = base.as_path().to_path_buf();
+        for n in &names {
+            built.push(n);
+        }
+        if !crate::paths::same_path(&built, full.as_path()) {
+            return Err(damaged());
+        }
+        if guard::inside_by_text(full.as_path(), &own) {
+            return Err(core::path_refusal(&comp::APP, "destination", dest_given, Refusal::OwnFolder));
+        }
+        if comp::in_startup(&full) {
+            return Err(Failure::refused("The destination is inside a Startup folder, where the command line copies nothing, so nothing was done.", "system_folder").with_path(dest_given));
+        }
+        let base_root = Root { checked: base, id: want, what: What::Folder, gone: false };
+        (Root { checked: full, id: None, what: What::Folder, gone: false }, Some(MakeDest { base: base_root, names }))
+    };
+    // The folder judged for the combinations: the destination, or the folder it is made in.
+    let there = make.as_ref().map_or(&dest.checked, |m| &m.base.checked);
     let mut sources = Vec::new();
     for (k, s) in plan.sources.iter().enumerate() {
-        let (c, what) = match judge.judge(s) {
+        let st = comp::plain_form(s);
+        let want = plan_id(plan.source_ids.get(k).unwrap_or(&None))?;
+        let (c, what) = match judge.judge(&st) {
             Ok(x) => x,
+            Err(Refused::Missing) if gone_ok.get(k).copied().unwrap_or(false) => {
+                // Renamed or emptied away by this run's move (its journal says so): its rows are
+                // settled from the journal, never from the source.
+                let c = guard::check_path(&st, &svc.cwd, &places).map_err(|r| comp::source_refused(s, Refused::Path(r)))?;
+                let what = if plan.rows.iter().any(|r| r.source == k && r.rel.components().count() == 1 && r.dir) { What::Folder } else { What::File };
+                sources.push(Root { checked: c, id: want, what, gone: true });
+                continue;
+            }
             Err(Refused::Missing) => return Err(Failure::new("changed", "A source is no longer there, so nothing was done.").with_state("source_changed").with_path(s)),
-            Err(Refused::Path(Refusal::UnknownServer)) => return Err(Failure::refused("A source is on a network server; the command line copies only between this PC's own disks, so nothing was done. VibeCopy's window copies from there.", "needs_window").with_path(s)),
             Err(r) => return Err(comp::source_refused(s, r)),
         };
-        let w = guard::walk(&c, PERSON).map_err(|r| walk_refusal("source", s, r))?;
+        let source_changed = || Failure::new("changed", "A source is not the file or folder the plan was made from (another one has its name now, or it was moved), so nothing was done.").with_state("source_changed").with_path(s);
         let now = match what {
-            What::Folder => w.folder().map(|h| identity(h.as_raw_handle() as HANDLE)).unwrap_or(None),
+            What::Folder => {
+                let r = reach(svc, &c).map_err(|r| walk_refusal("source", s, r))?;
+                identity(r.folder_raw())
+            }
             What::File => {
-                let parent = w.folder().map_or(std::ptr::null_mut(), |h| h.as_raw_handle() as HANDLE);
-                let name = w.names().last().cloned().unwrap_or_default();
-                nt_open(parent, &units(&name), READ_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS).ok().and_then(|h| identity(raw(&h)))
+                let parent = c.parent().ok_or_else(source_changed)?;
+                let r = reach(svc, &parent).map_err(|r| walk_refusal("source", s, r))?;
+                let name = c.as_path().file_name().map(OsStr::to_os_string).unwrap_or_default();
+                let h = nt_open(r.folder_raw(), &units(&name), READ_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS).map_err(|_| source_changed())?;
+                let i = info(raw(&h)).map_err(|_| source_changed())?;
+                if i.is_link() {
+                    return Err(source_changed());
+                }
+                i.id
             }
         };
-        let want = plan.source_ids.get(k).cloned().flatten().as_deref().and_then(parse_id);
-        if want.is_none() || now != want {
-            return Err(Failure::new("changed", "A source is not the file or folder the plan was made from (another one has its name now, or it was moved), so nothing was done.").with_state("source_changed").with_path(s));
+        if now != want {
+            return Err(source_changed());
         }
-        drop(w);
         if what == What::Folder {
-            match guard::inside(&dest, &[c.as_path().to_path_buf()]) {
+            let inside = guard::inside(&dest.checked, &[c.as_path().to_path_buf()]).and_then(|d| if d { Ok(true) } else { guard::inside(there, &[c.as_path().to_path_buf()]) });
+            match inside {
                 Ok(true) => return Err(Failure::refused("The destination is inside a source, or is the same folder as one, so the copy would copy itself.", "inside_source").with_path(s)),
                 Ok(false) => {}
                 Err(r) => return Err(comp::source_refused(s, Refused::Path(r))),
             }
         }
-        if let Some(parent) = c.parent()
-            && guard::same_output(&parent, &dest)
+        // A copy into a source's own folder makes "(2)" copies beside it (the plan's keep-both rows);
+        // a move there has nothing to do.
+        if plan.mode == "move"
+            && make.is_none()
+            && let Some(parent) = c.parent()
+            && guard::same_output(&parent, &dest.checked)
         {
-            return Err(Failure::refused("A source is already in the destination folder, so its copy would land on itself.", "same_folder").with_path(s));
+            return Err(Failure::refused("A source of this move is already in the destination folder, so there is nothing to move.", "same_folder").with_path(s));
         }
         if plan.mode == "move" {
             let folder = if what == What::Folder { Some(c.clone()) } else { c.parent() };
             if let Some(f) = folder
                 && let Some(r) = Protected::new(own.clone(), true).refuses(&f)
+                && !(r == Refusal::SystemFolder && svc.elevated == Some(true) && !comp::in_startup(&f))
             {
                 let state = if r == Refusal::SystemFolder { "system_folder" } else { "own_folder" };
                 return Err(Failure::refused("A source of this move is inside VibeCopy's own folders or a system folder, whose files the command line never deletes, so nothing was done.", state).with_path(s));
             }
         }
-        sources.push(Root { checked: c, id: want, what });
+        sources.push(Root { checked: c, id: want, what, gone: false });
     }
-    Ok(Proven { dest: Root { checked: dest, id: dest_id, what: What::Folder }, sources })
+    Ok(Proven { dest, sources, make })
 }
 
 // ---------- the plan's rows, laid out ----------
@@ -849,6 +1130,9 @@ pub struct Counts {
     pub replaced: u64,
     pub made: u64,
     pub merged: u64,
+    /// Rows put in place by a move's rename (the item itself, or inside a folder renamed whole).
+    #[serde(default)]
+    pub renamed: u64,
     pub moved: u64,
     pub source_kept: u64,
     pub skipped: u64,
@@ -885,6 +1169,10 @@ pub(crate) struct Head {
     /// The plan's digest (`plan_digest`), as the plan file and the mark hold it.
     #[serde(default)]
     pub digest: String,
+    /// Whether the plan can replace files (its rule, or a row's own overwrite answer): such a run
+    /// is never undone.
+    #[serde(default)]
+    pub replaces: bool,
 }
 
 /// A run's state words.
@@ -937,6 +1225,72 @@ pub(crate) enum Ev {
     /// What undo did to a file or folder this run made.
     #[serde(rename = "u")]
     Undone { row: u32, result: String },
+    /// A move's rename (one drive) is about to be done (before it is done).
+    #[serde(rename = "rs")]
+    RenameStart { row: u32 },
+    /// The row went into place by a rename: the item itself (`id`: its identity), or a row inside a
+    /// folder renamed whole (no id). Its original is gone with it.
+    #[serde(rename = "rn")]
+    Renamed {
+        row: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// A missing destination folder (`level` below the folder that was there) is about to be made.
+    #[serde(rename = "dm")]
+    DestMkdir { level: u32 },
+    /// That destination folder is there: made by this run (`made`), or found there (made by someone
+    /// else meanwhile, never this run's to undo), with its identity (none: the file system gives none).
+    #[serde(rename = "dd")]
+    DestDir {
+        level: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        made: bool,
+    },
+    /// What undo did to a destination folder this run made.
+    #[serde(rename = "du")]
+    DestUndone { level: u32, removed: bool },
+}
+
+/// A missing destination folder as the journal tells it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DestLevel {
+    /// "About to make" was written.
+    pub mkdir: bool,
+    /// Recorded there: its identity (the inner None: the file system gives none).
+    pub id: Option<Option<String>>,
+    /// Made by this run.
+    pub made: bool,
+    /// Removed by undo.
+    pub undone: bool,
+}
+
+/// The destination chain from the journal's lines (`levels` folders to make).
+pub(crate) fn dest_chain(levels: usize, evs: &[Ev]) -> Vec<DestLevel> {
+    let mut v = vec![DestLevel::default(); levels];
+    for e in evs {
+        match e {
+            Ev::DestMkdir { level } => {
+                if let Some(l) = v.get_mut(*level as usize) {
+                    l.mkdir = true;
+                }
+            }
+            Ev::DestDir { level, id, made } => {
+                if let Some(l) = v.get_mut(*level as usize) {
+                    l.id = Some(id.clone());
+                    l.made = *made;
+                }
+            }
+            Ev::DestUndone { level, removed } => {
+                if let Some(l) = v.get_mut(*level as usize) {
+                    l.undone = *removed;
+                }
+            }
+            _ => {}
+        }
+    }
+    v
 }
 
 /// A move's original as its copy read it.
@@ -974,12 +1328,17 @@ pub(crate) struct RowState {
     /// A temporary file the journal names and nothing says is gone: its name and identity.
     pub temp: Option<(String, Option<String>)>,
     pub undone: Option<String>,
+    /// A move's rename was about to be done (`rename_started`), and was done (`renamed`).
+    pub rename_started: bool,
+    pub renamed: bool,
 }
 
 impl Ev {
     fn row(&self) -> usize {
         match self {
-            Ev::Temp { row, .. } | Ev::Made { row, .. } | Ev::Gone { row, .. } | Ev::Placed { row, .. } | Ev::Mkdir { row } | Ev::Dir { row, .. } | Ev::SourceGone { row } | Ev::SourceFolderGone { row } | Ev::Result { row, .. } | Ev::Undone { row, .. } => *row as usize,
+            Ev::Temp { row, .. } | Ev::Made { row, .. } | Ev::Gone { row, .. } | Ev::Placed { row, .. } | Ev::Mkdir { row } | Ev::Dir { row, .. } | Ev::SourceGone { row } | Ev::SourceFolderGone { row } | Ev::Result { row, .. } | Ev::Undone { row, .. } | Ev::RenameStart { row } | Ev::Renamed { row, .. } => *row as usize,
+            // The destination's own folders are no row.
+            Ev::DestMkdir { .. } | Ev::DestDir { .. } | Ev::DestUndone { .. } => usize::MAX,
         }
     }
 
@@ -1009,15 +1368,31 @@ impl Ev {
                 st.reason = reason.clone();
             }
             Ev::Undone { result, .. } => st.undone = Some(result.clone()),
+            Ev::RenameStart { .. } => st.rename_started = true,
+            // (Its original went with it: `gone()`.)
+            Ev::Renamed { .. } => st.renamed = true,
+            Ev::DestMkdir { .. } | Ev::DestDir { .. } | Ev::DestUndone { .. } => {}
         }
     }
 }
 
+impl RowState {
+    /// A move's original is gone: deleted after its copy, or renamed into place.
+    pub(crate) fn gone(&self) -> bool {
+        self.source_gone || self.renamed
+    }
+}
+
 /// The rows' states from the journal's lines, in order (a line naming no row of the plan is left
-/// out).
-pub(crate) fn rebuild(rows: usize, evs: &[Ev]) -> Vec<RowState> {
+/// out). Rename lines count only in a run whose plan moves (COPYP-N-1: in a copy run such a line is
+/// planted, never acted on); a "renamed" or "placed" line is a claim the next attempt proves on
+/// the target before the row counts as done (`Work::prove_claims`).
+pub(crate) fn rebuild(rows: usize, evs: &[Ev], moves: bool) -> Vec<RowState> {
     let mut s = vec![RowState::default(); rows];
     for e in evs {
+        if !moves && matches!(e, Ev::RenameStart { .. } | Ev::Renamed { .. }) {
+            continue;
+        }
         if let Some(st) = s.get_mut(e.row()) {
             e.apply(st);
         }
@@ -1107,6 +1482,7 @@ fn line_ok(run: &str, e: &Ev) -> bool {
         Ev::Made { name, id, .. } => temp_ok(run, name) && parse_id(id).is_some(),
         Ev::Placed { id, src, .. } => parse_id(id).is_some() && src.as_ref().is_none_or(|s| parse_id(&s.id).is_some()),
         Ev::Dir { id, .. } => parse_id(id).is_some(),
+        Ev::Renamed { id, .. } | Ev::DestDir { id, .. } => id.as_deref().is_none_or(|i| parse_id(i).is_some()),
         _ => true,
     }
 }
@@ -1159,7 +1535,7 @@ impl Log {
         let mut line = serde_json::to_vec(e).map_err(std::io::Error::other)?;
         line.push(b'\n');
         self.file.write_all(&line)?;
-        if matches!(e, Ev::Temp { .. } | Ev::Mkdir { .. }) {
+        if matches!(e, Ev::Temp { .. } | Ev::Mkdir { .. } | Ev::RenameStart { .. } | Ev::DestMkdir { .. }) {
             self.file.sync_data()?;
         }
         Ok(())
@@ -1191,14 +1567,22 @@ fn take_run_lock(c: &OwnFolder, id: &str) -> Result<guard::Lock, Failure> {
     })
 }
 
-fn take_dest_locks(c: &OwnFolder, ids: &[(u64, [u8; 16])]) -> Result<Vec<guard::Lock>, Failure> {
+/// A lock key for a folder known by its path only (a destination still to make, a folder on a
+/// server that gives no ids): `p` and 32 hex of the SHA-256 of its path in lower case.
+fn text_key(p: &Path) -> String {
+    let t = crate::paths::long(p).to_string_lossy().to_lowercase();
+    let d = crate::verify::sha256(t.as_bytes()).map(|d| crate::verify::hex(&d)).unwrap_or_default();
+    format!("p{}", &d[..d.len().min(32)])
+}
+
+fn take_dest_locks(c: &OwnFolder, keys: &[String]) -> Result<Vec<guard::Lock>, Failure> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for id in ids {
-        if !seen.insert(*id) {
+    for key in keys {
+        if !seen.insert(key.clone()) {
             continue;
         }
-        match c.lock(&format!("dest-{}.lock", lock_key(*id))) {
+        match c.lock(&format!("dest-{key}.lock")) {
             Ok(l) => out.push(l),
             Err(guard::AtError::Busy) => return Err(Failure::new("busy", "Another VibeCopy copy is writing into this destination (or a folder of it) right now, so nothing was done.").with_state("dest_busy")),
             Err(e) => return Err(Failure::new("io", "The destination's lock could not be taken, so nothing was done.").with_detail(at_words(&e))),
@@ -1280,6 +1664,9 @@ enum Out {
 struct Fatal(Failure);
 
 struct Work<'a, 'h> {
+    svc: &'a Services,
+    /// Sources a move found on another drive than the destination (a rename said so): copied.
+    no_rename: HashSet<usize>,
     plan: &'a PlanFile,
     laid: Vec<Laid>,
     st: Vec<RowState>,
@@ -1316,6 +1703,9 @@ fn lasting(reason: Option<&str>) -> bool {
     matches!(reason, Some("changed" | "blocked" | "bad_name" | "online_only" | "encrypted" | "unreadable"))
 }
 
+/// Why a copy left something of the original behind (None: everything travelled).
+type Missing = Option<&'static str>;
+
 impl Work<'_, '_> {
     fn put(&mut self, e: Ev) -> Result<(), Fatal> {
         // A line that cannot be written: the change it would record is not made (the caller
@@ -1345,7 +1735,7 @@ impl Work<'_, '_> {
             return Ok(h.raw());
         }
         self.dfold = None;
-        let h = self.proven.dest.open(rel)?;
+        let h = self.proven.dest.open(self.svc, rel)?;
         let r = h.raw();
         self.dfold = Some((rel.to_path_buf(), h));
         Ok(r)
@@ -1367,12 +1757,233 @@ impl Work<'_, '_> {
         }
         self.sfold = None;
         let h = match &l.src {
-            SrcAt::Root => root.open(Path::new(""))?,
-            SrcAt::In { dir, .. } => root.open(dir)?,
+            SrcAt::Root => root.open(self.svc, Path::new(""))?,
+            SrcAt::In { dir, .. } => root.open(self.svc, dir)?,
         };
         let r = h.raw();
         self.sfold = Some((key, h));
         Ok((r, name))
+    }
+
+    /// The folder row `i`'s source is in, held apart from `sfold` (a rename moves the source out of
+    /// it), and the source's name there: for a source folder that is a root, its own parent reached
+    /// again (`reach`) and its name; else as `source_folder`.
+    fn source_parent(&mut self, i: usize) -> Result<(FolderH, OsString), Open> {
+        let l = self.laid[i].clone();
+        let root = &self.proven.sources[l.source];
+        if root.gone {
+            return Err(Open::Root("gone"));
+        }
+        match (&l.src, root.what) {
+            (SrcAt::Root, What::Folder) => {
+                let parent = root.checked.parent().ok_or(Open::NotFolder)?;
+                let name = root.checked.as_path().file_name().map(OsStr::to_os_string).ok_or(Open::NotFolder)?;
+                let r = reach(self.svc, &parent).map_err(|r| Open::Root(if matches!(r, guard::WalkRefusal::Missing { .. }) { "gone" } else { r.word() }))?;
+                if !r.is_folder() {
+                    return Err(Open::Root("not_a_folder"));
+                }
+                Ok((FolderH::Root(r), name))
+            }
+            (SrcAt::Root, What::File) => Ok((root.open(self.svc, Path::new(""))?, root.file_name().ok_or(Open::Missing)?)),
+            (SrcAt::In { dir, name }, _) => Ok((root.open(self.svc, dir)?, name.clone())),
+        }
+    }
+
+    /// Whether a move may try a rename for row `i`'s source: the plan moves, its source's drive is
+    /// the destination's (or one of them is not known: the rename then says), and no rename from
+    /// that source has said "another drive" yet (the window's `try_rename`).
+    fn try_rename(&self, i: usize) -> bool {
+        let k = self.laid[i].source;
+        if self.plan.mode != "move" || self.no_rename.contains(&k) || self.proven.sources.get(k).is_none_or(|r| r.gone) {
+            return false;
+        }
+        let src = self.plan.source_ids.get(k).cloned().flatten().as_deref().and_then(parse_id).map(|(s, _)| s);
+        let dst = self.plan.dest_volume.or_else(|| self.proven.dest.id.map(|(s, _)| s));
+        match (src, dst) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+    }
+
+    /// A move's rename of row `i`'s source into its place, by handle (`FileRenameInformation` with
+    /// the destination folder as `RootDirectory`): the source opened as itself with delete access
+    /// (relative to its folder) and proved the plan's (identity; for a file also size and time), a
+    /// "rename started" line first, a "renamed" line after. None: no rename (another drive, a file
+    /// or folder in use, anything the copy route decides better): the row is copied instead.
+    /// `replace`: the plan's file at the target is held and replaced in one step (`replace_target`).
+    fn rename_into(&mut self, i: usize, dfolder: HANDLE, target: &[u16], replace: bool) -> Result<Option<Out>, Fatal> {
+        let l = self.laid[i].clone();
+        let row = self.plan.rows[i].clone();
+        // A handle open inside a source folder stops it from being renamed.
+        self.sfold = None;
+        let (sp, sname) = match self.source_parent(i) {
+            Ok(x) => x,
+            Err(Open::Root(w)) if w != "gone" => return Err(Fatal(root_failure(w))),
+            Err(_) => return Ok(None),
+        };
+        // A folder goes whole only when it holds exactly what the plan moves: every row below it a
+        // plain copy or a folder to make (no link, nothing skipped, nothing left out by --exclude),
+        // and its tree on disk now has those names and no others (a file saved there since the
+        // plan would go along unplanned): else its items go one by one.
+        if l.dir && !self.whole_folder_ok(i, sp.raw(), &sname) {
+            return Ok(None);
+        }
+        let kind = if l.dir { DIRECTORY_FILE } else { NON_DIRECTORY_FILE };
+        let Ok(h) = nt_open(sp.raw(), &units(&sname), DELETE | READ_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, kind | OPEN_REPARSE | SYNCHRONOUS) else { return Ok(None) };
+        let Ok(hi) = info(raw(&h)) else { return Ok(None) };
+        let want = row.id.as_deref().and_then(parse_id);
+        let same = !hi.is_link() && hi.is_dir() == l.dir && (row.id.is_none() || hi.id == want) && (l.dir || (hi.size == row.size && hi.mtime == row.mtime));
+        // A file kept online only stays a copy's (the cloud client's file is not renamed away
+        // under it) unless the plan downloads; then it is copied too, as its data must come down.
+        if !same || hi.placeholder() {
+            return Ok(None);
+        }
+        self.put(Ev::RenameStart { row: i as u32 })?;
+        dev_pause("before_rename");
+        if replace {
+            match self.replace_target(&h, dfolder, target, &row, (sp.raw(), &units(&sname))) {
+                Ok(()) => {}
+                // The file there is not the plan's, or is open for writing: the row's own outcome.
+                Err(out @ Out::NotDone("changed" | "in_use", _)) => return Ok(Some(out)),
+                // Anything else (another drive, a server that will not): copied instead.
+                Err(_) => return Ok(None),
+            }
+        } else {
+            match rename_by(raw(&h), dfolder, target, false) {
+                Ok(()) => {}
+                // ERROR_NOT_SAME_DEVICE: this source is on another drive; its rows are copied.
+                Err(e) if e.raw_os_error() == Some(17) => {
+                    self.no_rename.insert(l.source);
+                    return Ok(None);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(Some(Out::NotDone("changed", Some("something of that name is there now".into())))),
+                // In use (a file open inside a folder, say): copied instead, as the window does.
+                Err(_) => return Ok(None),
+            }
+        }
+        self.put(Ev::Renamed { row: i as u32, id: hi.id.map(comp::id_text) })?;
+        dev_pause("after_rename");
+        let what = match (l.dir, replace) {
+            (true, _) => "made",
+            (false, true) => "replaced",
+            (false, false) => "copied",
+        };
+        Ok(Some(Out::DoneNote(what, "renamed")))
+    }
+
+    /// Whether folder row `i` (named `name` in the source folder `parent`) may go whole: the plan
+    /// has no --exclude, every row below it is a copy or a folder to make, and its tree on disk
+    /// (listed by handle, folder by folder, nothing followed) holds exactly those names and nothing
+    /// else, no link anywhere, each entry still the plan's (its file id; a file also its size and
+    /// modified time: COPYP-N-2), so a file replaced or changed since the plan goes item by item
+    /// (and is `changed` there).
+    fn whole_folder_ok(&self, i: usize, parent: HANDLE, name: &OsStr) -> bool {
+        if !self.plan.excludes.is_empty() {
+            return false;
+        }
+        let below: Vec<usize> = (i + 1..self.laid.len()).take_while(|&k| self.plan.rows[k].rel.starts_with(&self.plan.rows[i].rel) && self.plan.rows[k].source == self.plan.rows[i].source).collect();
+        if below.iter().any(|&k| !matches!(self.plan.rows[k].action.as_str(), "copy" | "make") || self.plan.rows[k].link) {
+            return false;
+        }
+        let Ok(top) = open_child_dir(parent, name) else { return false };
+        // The folder at `h` holds exactly the children rows of `row`.
+        fn same(w: &Work, row: usize, h: HANDLE, budget: &mut usize) -> bool {
+            let Some(listed) = list_all(h) else { return false };
+            let rel = &w.plan.rows[row].rel;
+            let kids: Vec<usize> = (row + 1..w.laid.len()).take_while(|&k| w.plan.rows[k].rel.starts_with(rel) && w.plan.rows[k].source == w.plan.rows[row].source).filter(|&k| w.laid[k].parent == Some(row)).collect();
+            if listed.len() != kids.len() {
+                return false;
+            }
+            for e in &listed {
+                if e.link {
+                    return false;
+                }
+                let Some(&k) = kids.iter().find(|&&k| w.plan.rows[k].rel.file_name() == Some(e.name.as_os_str())) else { return false };
+                let r = &w.plan.rows[k];
+                if w.laid[k].dir != e.dir {
+                    return false;
+                }
+                // The very entry the plan saw: its id (where the plan has one), a file's size and time.
+                let id_ok = match r.id.as_deref().and_then(parse_id) {
+                    Some((_, id)) => id == e.id,
+                    None => r.id.is_none(),
+                };
+                if !id_ok || (!e.dir && (r.size != e.size || r.mtime != e.mtime)) {
+                    return false;
+                }
+                *budget = budget.saturating_sub(1);
+                if *budget == 0 {
+                    return false;
+                }
+                if e.dir {
+                    let Ok(sub) = open_child_dir(h, &e.name) else { return false };
+                    if !same(w, k, raw(&sub), budget) {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
+        let mut budget = below.len() + 1;
+        same(self, i, raw(&top), &mut budget)
+    }
+
+    /// Whether row `i`'s target (at its name in its destination folder, opened as itself, no link)
+    /// passes `ok`. A destination root that is no longer the plan's stops the run.
+    fn target_holds(&mut self, i: usize, ok: &dyn Fn(&Info) -> bool) -> Result<bool, Fatal> {
+        let l = self.laid[i].clone();
+        let folder = match self.dest_folder(&l.tdir) {
+            Ok(h) => h,
+            Err(Open::Root(w)) => return Err(Fatal(root_failure(w))),
+            Err(_) => return Ok(false),
+        };
+        let there = nt_open(folder, &units(&l.tname), READ_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, OPEN_REPARSE | SYNCHRONOUS).ok().and_then(|h| info(raw(&h)).ok());
+        Ok(there.is_some_and(|t| !t.is_link() && ok(&t)))
+    }
+
+    /// COPYP-N-1: a row an earlier attempt's journal says is in place counts as done only when its
+    /// target proves it. "renamed" (a move's rename, or inside a folder renamed whole): the target
+    /// holds the source's own identity (a rename keeps it), so a row without one runs again;
+    /// "placed": the target holds the recorded identity, size and modified time. A claim that
+    /// fails is dropped and the row runs again (its source, its target judged afresh).
+    fn prove_claims(&mut self, i: usize) -> Result<(), Fatal> {
+        if finished(&self.st[i]) {
+            return Ok(());
+        }
+        if self.st[i].renamed {
+            let want = self.plan.rows[i].id.as_deref().and_then(parse_id);
+            let dir = self.laid[i].dir;
+            let proved = want.is_some() && self.target_holds(i, &|t| t.id == want && t.is_dir() == dir)?;
+            if !proved {
+                self.st[i].renamed = false;
+            }
+        }
+        if let Some(p) = self.st[i].placed.clone() {
+            // A copy carries its source's size and modified time: the placed file must have both.
+            let (size, mtime) = (self.plan.rows[i].size, self.plan.rows[i].mtime);
+            let proved = p.size == size && p.mtime == mtime && self.target_holds(i, &|t| !t.is_dir() && comp::id_text(t.id.unwrap_or_default()) == p.id && t.size == p.size && t.mtime == p.mtime)?;
+            if !proved {
+                self.st[i].placed = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// A rename a kill cut short (its "started" line, no "renamed" line): done when the target now
+    /// holds the source itself (the row's identity), recorded so; else nothing happened.
+    fn settle_rename(&mut self, i: usize) -> Result<(), Fatal> {
+        let l = self.laid[i].clone();
+        let Some(want) = self.plan.rows[i].id.as_deref().and_then(parse_id) else { return Ok(()) };
+        let folder = match self.dest_folder(&l.tdir) {
+            Ok(h) => h,
+            Err(Open::Root(w)) => return Err(Fatal(root_failure(w))),
+            Err(_) => return Ok(()),
+        };
+        let there = nt_open(folder, &units(&l.tname), READ_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, OPEN_REPARSE | SYNCHRONOUS).ok().and_then(|h| info(raw(&h)).ok());
+        if there.is_some_and(|t| !t.is_link() && t.id == Some(want)) {
+            self.put(Ev::Renamed { row: i as u32, id: Some(comp::id_text(want)) })?;
+        }
+        Ok(())
     }
 
     fn let_go(&mut self) {
@@ -1503,6 +2114,13 @@ impl Work<'_, '_> {
             if self.st[i].temp.is_some() {
                 self.clean_temp(i)?;
             }
+            // A rename cut short: done when the target now holds the source itself.
+            if self.st[i].rename_started && !self.st[i].renamed && self.st[i].placed.is_none() && !finished(&self.st[i]) {
+                self.settle_rename(i)?;
+            }
+            // A "renamed" or "placed" line of an earlier attempt is a claim: proved on the target
+            // (COPYP-N-1), else the row runs again.
+            self.prove_claims(i)?;
         }
         self.sweep_unlisted()?;
         self.let_go();
@@ -1535,10 +2153,11 @@ impl Work<'_, '_> {
             self.tell(None);
         }
         self.let_go();
-        // A move's emptied source folders, deepest first, once nothing of the plan is left to do.
+        // A move's emptied source folders, deepest first, once nothing of the plan is left to do
+        // (a folder renamed whole went with its rename).
         if self.plan.mode == "move" && self.halted.is_none() && (0..self.laid.len()).all(|i| finished(&self.st[i])) {
             for i in (0..self.laid.len()).rev() {
-                if self.laid[i].dir && matches!(self.laid[i].ask, Ask::Make | Ask::Merge) && !self.st[i].source_folder_gone {
+                if self.laid[i].dir && matches!(self.laid[i].ask, Ask::Make | Ask::Merge) && !self.st[i].source_folder_gone && !self.st[i].renamed {
                     self.remove_source_folder(i)?;
                 }
             }
@@ -1552,6 +2171,18 @@ impl Work<'_, '_> {
         let l = self.laid[i].clone();
         if l.ask == Ask::Skip {
             return Ok(Out::Done("skipped"));
+        }
+        // Renamed by an attempt killed before its outcome: done.
+        if self.st[i].renamed {
+            return Ok(Out::DoneNote(if l.dir { "made" } else { "copied" }, "renamed"));
+        }
+        // Inside a folder a move renamed whole: it went with it (recorded, so its original counts
+        // as gone and nothing more is done to it).
+        if let Some(p) = l.parent
+            && self.st[p].renamed
+        {
+            self.put(Ev::Renamed { row: i as u32, id: None })?;
+            return Ok(Out::DoneNote(if l.dir { "made" } else { "copied" }, "renamed"));
         }
         // A row in a folder that was not made or reached: not done with it.
         if let Some(p) = l.parent
@@ -1594,6 +2225,20 @@ impl Work<'_, '_> {
         if self.st[i].dir.is_some() {
             return Ok(Out::Done("made"));
         }
+        // A move on one drive: the folder goes whole by a rename, as the window's does (only a
+        // folder the destination does not have; never a "(2)" folder: a move never keeps both).
+        if self.plan.rows[i].action == "make"
+            && !self.st[i].mkdir
+            && self.try_rename(i)
+            && let Some(out) = self.rename_into(i, parent, &n, false)?
+        {
+            return Ok(out);
+        }
+        // The rename may have let the destination folder go (it holds no other handle): again.
+        let parent = match self.dest_folder(&l.tdir) {
+            Ok(h) => h,
+            Err(o) => return self.open_out(o),
+        };
         self.put(Ev::Mkdir { row: i as u32 })?;
         dev_pause("after_mkdir_record");
         let h = match nt_open(parent, &n, LIST | TRAVERSE | READ_ATTRS | WRITE_ATTRS | SYNC, SHARE_ALL, FILE_CREATE, DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS) {
@@ -1622,12 +2267,11 @@ impl Work<'_, '_> {
         let root = &self.proven.sources[l.source];
         match &l.src {
             SrcAt::Root => {
-                let w = guard::walk(&root.checked, PERSON).ok()?;
-                let h = w.folder()?;
-                info(h.as_raw_handle() as HANDLE).ok().map(|x| x.attrs)
+                let f = root.open(self.svc, Path::new("")).ok()?;
+                info(f.raw()).ok().map(|x| x.attrs)
             }
             SrcAt::In { dir, name } => {
-                let f = root.open(dir).ok()?;
+                let f = root.open(self.svc, dir).ok()?;
                 let h = open_child_dir(f.raw(), name).ok()?;
                 info(raw(&h)).ok().map(|x| x.attrs)
             }
@@ -1640,9 +2284,10 @@ impl Work<'_, '_> {
             Ok(h) => h,
             Err(o) => return self.open_out(o),
         };
+        // The folder the plan saw: by identity; on a server that gave none, by name.
         let want = self.plan.rows[i].there_id.as_deref().and_then(parse_id);
         match open_child_dir(parent, &l.tname) {
-            Ok(h) if want.is_some() && identity(raw(&h)) == want => Ok(Out::Done("merged")),
+            Ok(h) if identity(raw(&h)) == want => Ok(Out::Done("merged")),
             Ok(_) => Ok(Out::NotDone("changed", Some("another folder has that name now".into()))),
             Err(Open::Link) => Ok(Out::NotDone("blocked", Some("a link is there now".into()))),
             Err(Open::Missing) => Ok(Out::NotDone("changed", Some("the folder there is gone".into()))),
@@ -1671,8 +2316,8 @@ impl Work<'_, '_> {
         }
         // A copy placed by an attempt killed before its outcome: done; a move's original then goes.
         if let Some(p) = self.st[i].placed.clone() {
-            if self.plan.mode == "move" && !self.st[i].source_gone {
-                return self.finish_move(i, &p, None, true);
+            if self.plan.mode == "move" && !self.st[i].gone() {
+                return self.finish_move(i, &p, None, None);
             }
             return Ok(Out::Done(if row.action == "replace" { "replaced" } else { "copied" }));
         }
@@ -1697,11 +2342,9 @@ impl Work<'_, '_> {
         if si.is_link() || si.is_dir() {
             return Ok(Out::NotDone("changed", Some("the source is a link now".into())));
         }
-        if si.placeholder() {
+        // Kept online only: copied only when the plan says so (its cloud client then brings it).
+        if si.placeholder() && !self.plan.download {
             return Ok(Out::NotDone("online_only", None));
-        }
-        if si.attrs & A_ENCRYPTED != 0 {
-            return Ok(Out::NotDone("encrypted", None));
         }
         let want_id = row.id.as_deref().and_then(parse_id);
         if si.size != row.size || si.mtime != row.mtime || (want_id.is_some() && si.id != want_id) || (row.id.is_some() && want_id.is_none()) {
@@ -1718,17 +2361,42 @@ impl Work<'_, '_> {
             Ok(()) => {}
             Err(out) => return Ok(out),
         }
-        // The temporary file: its name in the journal first, then made new by the folder's handle.
+        // A move on one drive: the file goes by a rename, as the window's does (nothing copied).
+        if self.try_rename(i)
+            && let Some(out) = self.rename_into(i, dfolder, &target, replace)?
+        {
+            return Ok(out);
+        }
+        // The rename may have let the source's folder go: the destination folder is still held.
+        let dfolder = match self.dest_folder(&l.tdir) {
+            Ok(h) => h,
+            Err(o) => return self.open_out(o),
+        };
+        // The temporary file: its name in the journal first, then made new by the folder's handle;
+        // for an encrypted source, made encrypted for this user (as the window's copy makes it), so its
+        // bytes never sit at the destination in the clear.
+        let encrypted = si.attrs & A_ENCRYPTED != 0;
         let tname = format!(".vibecopy-{}-{}.part", self.run, random_hex());
         self.put(Ev::Temp { row: i as u32, name: tname.clone() })?;
         dev_pause("after_temp_record");
-        let temp = match nt_open(dfolder, &units(OsStr::new(&tname)), GENERIC_WRITE | DELETE | READ_ATTRS | WRITE_ATTRS | SYNC, 1, FILE_CREATE, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS) {
+        let temp = match nt_open_as(dfolder, &units(OsStr::new(&tname)), GENERIC_WRITE | DELETE | READ_ATTRS | WRITE_ATTRS | SYNC, 1, FILE_CREATE, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS, if encrypted { A_ENCRYPTED } else { A_NORMAL }) {
             Ok(h) => h,
             Err(s) => {
                 self.put(Ev::Gone { row: i as u32, name: tname })?;
+                // ERROR_ENCRYPTION_FAILED and its kin: the destination cannot keep it encrypted (the
+                // window's copy fails there too).
+                if encrypted && matches!(dos(s), 1 | 50 | 87 | 124 | 6000 | 6002 | 6005 | 6006) {
+                    return Ok(Out::NotDone("encrypted", Some("the destination cannot keep it encrypted".into())));
+                }
                 return Ok(not_done_io(&status_io(s)));
             }
         };
+        if encrypted && info(raw(&temp)).is_ok_and(|t| t.attrs & A_ENCRYPTED == 0) {
+            let _ = delete_by(raw(&temp));
+            drop(temp);
+            self.put(Ev::Gone { row: i as u32, name: tname })?;
+            return Ok(Out::NotDone("encrypted", Some("the destination cannot keep it encrypted".into())));
+        }
         let temp_id = identity(raw(&temp));
         self.put(Ev::Made { row: i as u32, name: tname.clone(), id: temp_id.map(comp::id_text).unwrap_or_default() })?;
         dev_pause("after_temp");
@@ -1738,8 +2406,8 @@ impl Work<'_, '_> {
             w.put(Ev::Gone { row: i as u32, name: tname.clone() })?;
             Ok(out)
         };
-        let ea_ok = match copied {
-            Ok(ea) => ea,
+        let missing = match copied {
+            Ok(m) => m,
             Err(out) => {
                 let r = fail(self, out);
                 drop(temp);
@@ -1750,7 +2418,7 @@ impl Work<'_, '_> {
         // cache), as the window's Verify does.
         let mut hashed = None;
         if self.verify {
-            match self.hash_both(&look, &temp, si.size) {
+            match self.hash_both(&look, &temp, si.size, si.placeholder()) {
                 Ok(Some(same)) => hashed = Some(same),
                 Ok(None) => {
                     let r = fail(self, Out::Halted);
@@ -1769,9 +2437,11 @@ impl Work<'_, '_> {
                 return r;
             }
         }
-        // The source once more: changed while it was read (or hashed)?
+        // The source once more: changed while it was read (or hashed)? A file its cloud client just
+        // brought down may have a new change time (its data was written in): size, modified time
+        // and identity then.
         match info(raw(&look)) {
-            Ok(now) if now.stamp() == si.stamp() => {}
+            Ok(now) if now.stamp() == si.stamp() || (si.placeholder() && (now.size, now.mtime, now.id) == (si.size, si.mtime, si.id)) => {}
             _ => {
                 let r = fail(self, Out::NotDone("changed_while_reading", None));
                 drop(temp);
@@ -1793,7 +2463,7 @@ impl Work<'_, '_> {
         }
         dev_pause("before_place");
         // Into place, by handle.
-        let placed = if replace { self.replace_target(&temp, dfolder, &target, &row, &tname) } else { rename_by(raw(&temp), dfolder, &target, false).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Out::NotDone("changed", Some("something of that name is there now".into())) } else { not_done_io(&e) }) };
+        let placed = if replace { self.replace_target(&temp, dfolder, &target, &row, (dfolder, &units(OsStr::new(&tname)))) } else { rename_by(raw(&temp), dfolder, &target, false).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Out::NotDone("changed", Some("something of that name is there now".into())) } else { not_done_io(&e) }) };
         if let Err(out) = placed {
             let r = fail(self, out);
             drop(temp);
@@ -1808,10 +2478,10 @@ impl Work<'_, '_> {
         self.put(Ev::Placed { row: i as u32, id, size: ti.size, mtime: ti.mtime, replaced: replace, src })?;
         dev_pause("after_place");
         if self.plan.mode == "move" {
-            return self.finish_move(i, &rec, Some((look, si, hashed)), ea_ok);
+            return self.finish_move(i, &rec, Some((look, si, hashed)), missing);
         }
-        if !ea_ok {
-            return Ok(Out::DoneNote(if replace { "replaced" } else { "copied" }, "ea_not_copied"));
+        if let Some(note) = missing {
+            return Ok(Out::DoneNote(if replace { "replaced" } else { "copied" }, note));
         }
         Ok(Out::Done(if replace { "replaced" } else { "copied" }))
     }
@@ -1832,9 +2502,11 @@ impl Work<'_, '_> {
                 if !replace {
                     return Err(Out::NotDone("changed", Some("something of that name is there now".into())));
                 }
+                // The plan's file by identity (on a server that gave none, then and now: by size and
+                // time alone), size and time.
                 let want = row.there_id.as_deref().and_then(parse_id);
                 let there = row.there.as_ref();
-                if i.is_dir() || want.is_none() || i.id != want || there.is_none_or(|t| t.size != i.size || t.mtime != i.mtime) {
+                if i.is_dir() || i.id != want || there.is_none_or(|t| t.size != i.size || t.mtime != i.mtime) {
                     return Err(Out::NotDone("changed", Some("the file there is not the one the plan saw".into())));
                 }
                 Ok(())
@@ -1848,9 +2520,10 @@ impl Work<'_, '_> {
     /// (POSIX semantics where the file system has them); afterwards the held file must have lost
     /// its name (its link count 0): else another file took the name between the check and the
     /// rename (it was renamed away and something else put there), the row is `changed` and the
-    /// copy is taken back (COPYW-N-5). Where the file system has no POSIX rename, the hold is let go
-    /// and the classic replace runs: that moment is not covered.
-    fn replace_target(&self, temp: &OwnedHandle, folder: HANDLE, target: &[u16], row: &crate::companion::PlanRow, tname: &str) -> Result<(), Out> {
+    /// copy is taken back to `back` (its temporary name; a renamed original to its own folder and
+    /// name) (COPYW-N-5). Where the file system has no POSIX rename (a share, FAT), the hold is let
+    /// go and the classic replace runs: that moment is not covered.
+    fn replace_target(&self, temp: &OwnedHandle, folder: HANDLE, target: &[u16], row: &crate::companion::PlanRow, back: (HANDLE, &[u16])) -> Result<(), Out> {
         const READ_DATA: u32 = 0x1;
         let held = match nt_open(folder, target, READ_DATA | READ_ATTRS | SYNC, SHARE_READ_DELETE, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS) {
             Ok(h) => h,
@@ -1860,7 +2533,7 @@ impl Work<'_, '_> {
         };
         let i = info(raw(&held)).map_err(|e| not_done_io(&e))?;
         let want = row.there_id.as_deref().and_then(parse_id);
-        if i.is_link() || want.is_none() || i.id != want || row.there.as_ref().is_none_or(|t| t.size != i.size || t.mtime != i.mtime) {
+        if i.is_link() || i.id != want || row.there.as_ref().is_none_or(|t| t.size != i.size || t.mtime != i.mtime) {
             return Err(Out::NotDone("changed", Some("the file there is not the one the plan saw".into())));
         }
         match replace_by(raw(temp), folder, target) {
@@ -1868,9 +2541,9 @@ impl Work<'_, '_> {
                 if info(raw(&held)).is_ok_and(|now| now.links == 0) {
                     return Ok(());
                 }
-                // Another file had taken the name: the copy goes back under its temporary name (the
-                // caller removes it).
-                let _ = rename_by(raw(temp), folder, &units(OsStr::new(tname)), false);
+                // Another file had taken the name: the copy goes back (the caller removes a
+                // temporary copy; a renamed original is back in its own place).
+                let _ = rename_by(raw(temp), back.0, back.1, false);
                 Err(Out::NotDone("changed", Some("another file took the name while it was being replaced".into())))
             }
             Err(e) if matches!(e.raw_os_error(), Some(1 | 50 | 87 | 124)) => {
@@ -1883,10 +2556,15 @@ impl Work<'_, '_> {
 
     /// The source's bytes, then its named streams, its extended attributes, then its attributes and
     /// modified time, into the temporary file; a stop asked between chunks (the time limit acts
-    /// only between files: a file once begun is finished, COPYW-N-7). Ok(false): every byte and
-    /// stream is there but its extended attributes could not be carried over.
-    fn copy_into(&mut self, look: &OwnedHandle, si: &Info, temp: &OwnedHandle) -> Result<bool, Out> {
-        let mut src = reopen(raw(look), GENERIC_READ, SHARE_ALL, 0x0800_0000 /* SEQUENTIAL_SCAN */ | 0x0020_0000 /* OPEN_REPARSE_POINT */).map_err(|e| match e.raw_os_error() {
+    /// only between files: a file once begun is finished, COPYW-N-7). Ok(Some(note)): every byte is
+    /// there but the destination could not keep its named streams (`streams_not_copied`, as
+    /// the window's copy drops them onto FAT or a share without streams) or its extended attributes
+    /// (`ea_not_copied`). A file kept online only (the plan downloads it) is read through a second
+    /// handle on that same file opened WITHOUT the reparse-point flag, so its cloud client brings the
+    /// data down; the file itself cannot change under it (the handle is on that very file).
+    fn copy_into(&mut self, look: &OwnedHandle, si: &Info, temp: &OwnedHandle) -> Result<Missing, Out> {
+        let as_itself = if si.placeholder() { 0 } else { 0x0020_0000 /* OPEN_REPARSE_POINT */ };
+        let mut src = reopen(raw(look), GENERIC_READ, SHARE_ALL, 0x0800_0000 /* SEQUENTIAL_SCAN */ | as_itself).map_err(|e| match e.raw_os_error() {
             Some(32 | 33) => Out::NotDone("in_use", None),
             Some(5) => Out::NotDone("denied", None),
             _ => not_done_io(&e),
@@ -1926,11 +2604,21 @@ impl Work<'_, '_> {
         // The named streams, as the window's engine carries them (the Mark of the Web among them),
         // each opened relative to the file's own handle (`:name:$DATA`), never by a path.
         let names = streams(raw(look)).map_err(|e| not_done_io(&e))?;
+        let mut streams_kept = true;
         for name in names {
             let s = nt_open(src.as_raw_handle() as HANDLE, &name, GENERIC_READ | SYNC, SHARE_ALL, FILE_OPEN, NON_DIRECTORY_FILE | SYNCHRONOUS).map_err(|s| not_done_io(&status_io(s)))?;
             // Shared every way: the temporary file is open with delete access, and NTFS weighs a
             // stream's open against the whole file's delete sharing.
-            let d = nt_open(raw(temp), &name, GENERIC_WRITE | SYNC, SHARE_ALL, FILE_CREATE, NON_DIRECTORY_FILE | SYNCHRONOUS).map_err(|s| not_done_io(&status_io(s)))?;
+            let d = match nt_open(raw(temp), &name, GENERIC_WRITE | SYNC, SHARE_ALL, FILE_CREATE, NON_DIRECTORY_FILE | SYNCHRONOUS) {
+                Ok(d) => d,
+                // A file system without named streams (FAT, exFAT, many NAS shares): the copy goes
+                // without them, as the window's copy does there, and says so.
+                Err(s) if matches!(dos(s), 1 | 50 | 87 | 123 | 124 | 282) => {
+                    streams_kept = false;
+                    break;
+                }
+                Err(s) => return Err(not_done_io(&status_io(s))),
+            };
             let (mut sf, mut df) = (std::fs::File::from(s), std::fs::File::from(d));
             std::io::copy(&mut sf, &mut df).map_err(|e| write_out(&e))?;
         }
@@ -1938,7 +2626,13 @@ impl Work<'_, '_> {
         // them, through the two handles; checked present on the copy (COPYW-N-6).
         let eas = copy_eas(src.as_raw_handle() as HANDLE, raw(temp));
         set_basic(raw(temp), si.mtime, si.attrs & KEEP_FILE).map_err(|e| not_done_io(&e))?;
-        Ok(eas)
+        Ok(if !eas {
+            Some("ea_not_copied")
+        } else if !streams_kept {
+            Some("streams_not_copied")
+        } else {
+            None
+        })
     }
 
     /// A stop asked of a background run (never the time limit, which acts between files).
@@ -1956,7 +2650,7 @@ impl Work<'_, '_> {
     /// SHA-256 of the source (opened again from its handle, past the cache when big, as the
     /// window) and of the copy (flushed, opened again from its handle past the cache at every size,
     /// FS7): Some(same), or None when a stop ended it.
-    fn hash_both(&mut self, look: &OwnedHandle, temp: &OwnedHandle, size: u64) -> std::io::Result<Option<bool>> {
+    fn hash_both(&mut self, look: &OwnedHandle, temp: &OwnedHandle, size: u64, cloud: bool) -> std::io::Result<Option<bool>> {
         use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
         // SAFETY: the temporary file's open handle (written through it).
         if unsafe { FlushFileBuffers(raw(temp)) } == 0 {
@@ -1965,12 +2659,13 @@ impl Work<'_, '_> {
                 return Err(e);
             }
         }
-        self.hash_pair(raw(look), SHARE_ALL, size, raw(temp), SHARE_ALL)
+        self.hash_pair(raw(look), SHARE_ALL, size, raw(temp), SHARE_ALL, cloud)
     }
 
     /// SHA-256 of two open files, each read through a handle opened again from its own (the first
     /// past the cache when big, the second always: what is on the drive); a stop ends it (None).
-    fn hash_pair(&mut self, a: HANDLE, a_share: u32, size: u64, b: HANDLE, b_share: u32) -> std::io::Result<Option<bool>> {
+    /// `cloud`: the first is a file kept online only, read as `copy_into` reads it.
+    fn hash_pair(&mut self, a: HANDLE, a_share: u32, size: u64, b: HANDLE, b_share: u32, cloud: bool) -> std::io::Result<Option<bool>> {
         const NO_BUFFERING: u32 = 0x2000_0000;
         const SEQUENTIAL: u32 = 0x0800_0000;
         let ctl = crate::copy::Control::default();
@@ -1981,7 +2676,7 @@ impl Work<'_, '_> {
             }
         };
         let big = if size >= crate::copy::BIG { NO_BUFFERING } else { 0 };
-        let s = reopen(a, GENERIC_READ, a_share, SEQUENTIAL | big | 0x0020_0000)?;
+        let s = reopen(a, GENERIC_READ, a_share, SEQUENTIAL | big | if cloud { 0 } else { 0x0020_0000 })?;
         let x = crate::verify::hash_open(s, &ctl, &brake)?;
         let t = reopen(b, GENERIC_READ, b_share, SEQUENTIAL | NO_BUFFERING | 0x0020_0000)?;
         let y = crate::verify::hash_open(t, &ctl, &brake)?;
@@ -2003,13 +2698,14 @@ impl Work<'_, '_> {
     ///   a kill) never lets an original go;
     /// - with verify on, an original not hashed in this attempt (a resume) is hashed again against
     ///   the copy in place, through those held handles;
-    /// - its extended attributes were carried over (else `ea_not_copied`).
+    /// - its extended attributes and named streams were carried over (else `ea_not_copied`,
+    ///   `streams_not_copied`).
     ///
     /// Anything short of that keeps the original (`source_kept`, with the reason).
-    fn finish_move(&mut self, i: usize, placed: &PlacedRec, read: Option<(OwnedHandle, Info, Option<bool>)>, ea_ok: bool) -> Result<Out, Fatal> {
+    fn finish_move(&mut self, i: usize, placed: &PlacedRec, read: Option<(OwnedHandle, Info, Option<bool>)>, missing: Missing) -> Result<Out, Fatal> {
         const READ_DATA: u32 = 0x1;
-        if !ea_ok {
-            return Ok(Out::DoneNote("source_kept", "ea_not_copied"));
+        if let Some(note) = missing {
+            return Ok(Out::DoneNote("source_kept", note));
         }
         let row = self.plan.rows[i].clone();
         let (tdir, tname) = (self.laid[i].tdir.clone(), self.laid[i].tname.clone());
@@ -2022,7 +2718,8 @@ impl Work<'_, '_> {
             Ok(h) => h,
             Err(_) => return Ok(Out::DoneNote("source_kept", "copy_changed")),
         };
-        if !info(raw(&copy)).is_ok_and(|t| !t.is_link() && t.id.map(comp::id_text).as_deref() == Some(placed.id.as_str()) && t.size == placed.size && t.mtime == placed.mtime) {
+        // (A server that gives no ids: the placed line holds zeros, as `id_text` of none.)
+        if !info(raw(&copy)).is_ok_and(|t| !t.is_link() && comp::id_text(t.id.unwrap_or_default()) == placed.id && t.size == placed.size && t.mtime == placed.mtime) {
             return Ok(Out::DoneNote("source_kept", "copy_changed"));
         }
         let (sfolder, sname) = match self.source_folder(i) {
@@ -2031,12 +2728,14 @@ impl Work<'_, '_> {
             Err(_) => return Ok(Out::DoneNote("source_kept", "changed")),
         };
         // The original as the copy read it: this attempt's read, else the placed line's stamp.
-        let (stamp, hashed_then) = match read {
+        // A file its cloud client brought down for this copy may have a new change time (its data
+        // was written in): that one is compared by identity, size and modified time.
+        let (stamp, hashed_then, cloud) = match read {
             Some((look, si, hashed)) => {
                 drop(look);
-                (Some(si.stamp()), Some(hashed))
+                (Some(si.stamp()), Some(hashed), si.placeholder())
             }
-            None => (placed.src.as_ref().and_then(|s| parse_id(&s.id).map(|id| (s.size, s.mtime, s.ctime, Some(id)))), None),
+            None => (placed.src.as_ref().and_then(|s| parse_id(&s.id).map(|id| (s.size, s.mtime, s.ctime, Some(id)))), None, false),
         };
         dev_pause("before_source_delete");
         let del = match nt_open(sfolder, &units(&sname), DELETE | READ_DATA | READ_ATTRS | SYNC, SHARE_READ_DELETE, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS) {
@@ -2046,14 +2745,19 @@ impl Work<'_, '_> {
         };
         let Ok(now) = info(raw(&del)) else { return Ok(Out::DoneNote("source_kept", "changed")) };
         let want_id = row.id.as_deref().and_then(parse_id);
-        let unchanged = stamp.is_some_and(|s| now.stamp() == s) && !now.is_link() && now.attrs & A_REPARSE == 0 && now.size == row.size && now.mtime == row.mtime && (want_id.is_none() || now.id == want_id);
+        // No reparse point goes but a cloud file (OneDrive's and every cloud-files provider's tag,
+        // or a placeholder): a link, an App Execution Alias or any other tag whose data is not the
+        // file's own bytes is kept (COPYP-N-3), as before this round.
+        let reparse_ok = now.attrs & A_REPARSE == 0 || cloud_tag(now.tag) || (now.placeholder() && !now.is_link());
+        let same_stamp = stamp.is_some_and(|s| now.stamp() == s || (cloud && (now.size, now.mtime, now.id) == (s.0, s.1, s.3)));
+        let unchanged = same_stamp && reparse_ok && now.size == row.size && now.mtime == row.mtime && (want_id.is_none() || now.id == want_id);
         if !unchanged {
             return Ok(Out::DoneNote("source_kept", "changed"));
         }
         let hashed = match hashed_then {
             Some(h) => h,
             // A resume: the original hashed again against the copy in place.
-            None if self.verify => match self.hash_pair(raw(&del), SHARE_READ_DELETE, now.size, raw(&copy), SHARE_READ_DELETE) {
+            None if self.verify => match self.hash_pair(raw(&del), SHARE_READ_DELETE, now.size, raw(&copy), SHARE_READ_DELETE, now.placeholder()) {
                 Ok(Some(same)) => Some(same),
                 Ok(None) => return Ok(Out::Halted),
                 Err(_) => None,
@@ -2082,16 +2786,21 @@ impl Work<'_, '_> {
         let gone = match &l.src {
             SrcAt::Root => {
                 // The source folder itself: from its own parent, by its stored name.
+                if root.gone {
+                    return Ok(());
+                }
                 let Some(parent) = root.checked.parent() else { return Ok(()) };
-                let Ok(w) = guard::walk(&root.checked, PERSON) else { return Ok(()) };
-                let Some(name) = w.names().last().cloned() else { return Ok(()) };
-                drop(w);
-                let Ok(pw) = guard::walk(&parent, PERSON) else { return Ok(()) };
-                let Some(ph) = pw.folder() else { return Ok(()) };
-                drop_empty_folder(ph.as_raw_handle() as HANDLE, &name, want)
+                let Ok(r) = reach(self.svc, &root.checked) else { return Ok(()) };
+                let Some(name) = r.last_name() else { return Ok(()) };
+                drop(r);
+                let Ok(pr) = reach(self.svc, &parent) else { return Ok(()) };
+                if !pr.is_folder() {
+                    return Ok(());
+                }
+                drop_empty_folder(pr.folder_raw(), &name, want)
             }
             SrcAt::In { dir, name } => {
-                let Ok(f) = root.open(dir) else { return Ok(()) };
+                let Ok(f) = root.open(self.svc, dir) else { return Ok(()) };
                 drop_empty_folder(f.raw(), name, want)
             }
         };
@@ -2153,6 +2862,77 @@ fn list_files(h: HANDLE) -> Vec<(Vec<u16>, u64)> {
     out
 }
 
+/// One entry of a folder as `list_all` reads it.
+struct Entry {
+    name: OsString,
+    dir: bool,
+    /// A name surrogate: symbolic link, junction, mount point.
+    link: bool,
+    /// Its file id as the plan's listing reads it (128-bit where the file system has it).
+    id: [u8; 16],
+    size: u64,
+    mtime: u64,
+}
+
+/// Every entry of the open folder (no `.`, `..`), read through its handle as the plan's listing
+/// reads it (`FileIdExtdDirectoryInfo`, else `FileIdBothDirectoryInfo`). None when it cannot be
+/// listed, or holds more than 1 000 000 entries.
+fn list_all(h: HANDLE) -> Option<Vec<Entry>> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ID_BOTH_DIR_INFO, FILE_ID_EXTD_DIR_INFO, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo, GetFileInformationByHandleEx};
+    let mut out = Vec::new();
+    let mut buf = vec![0u64; 8 * 1024];
+    let (mut extd, mut first) = (true, true);
+    loop {
+        let class = match (extd, first) {
+            (true, true) => FileIdExtdDirectoryRestartInfo,
+            (true, false) => FileIdExtdDirectoryInfo,
+            (false, true) => FileIdBothDirectoryRestartInfo,
+            (false, false) => FileIdBothDirectoryInfo,
+        };
+        // SAFETY: an open folder handle (listing access) and an 8-byte aligned buffer of the size given.
+        if unsafe { GetFileInformationByHandleEx(h, class, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32) } == 0 {
+            match std::io::Error::last_os_error().raw_os_error() {
+                Some(18) => return Some(out),
+                Some(87 | 50 | 124) if extd && first => {
+                    extd = false;
+                    continue;
+                }
+                _ => return None,
+            }
+        }
+        first = false;
+        let base = buf.as_ptr() as *const u8;
+        let mut at = 0usize;
+        loop {
+            let (next, attrs, size, written, name_at, name_len, tag, id) = if extd {
+                // SAFETY: Windows filled whole entries from `base`; each says where the next is.
+                let e = unsafe { std::ptr::read_unaligned(base.add(at) as *const FILE_ID_EXTD_DIR_INFO) };
+                (e.NextEntryOffset as usize, e.FileAttributes, e.EndOfFile, e.LastWriteTime, std::mem::offset_of!(FILE_ID_EXTD_DIR_INFO, FileName), e.FileNameLength as usize / 2, e.ReparsePointTag, e.FileId.Identifier)
+            } else {
+                // SAFETY: as above.
+                let e = unsafe { std::ptr::read_unaligned(base.add(at) as *const FILE_ID_BOTH_DIR_INFO) };
+                let mut id = [0u8; 16];
+                id[..8].copy_from_slice(&e.FileId.to_le_bytes());
+                // For a reparse point the listing's EaSize holds its tag.
+                (e.NextEntryOffset as usize, e.FileAttributes, e.EndOfFile, e.LastWriteTime, std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName), e.FileNameLength as usize / 2, e.EaSize, id)
+            };
+            // SAFETY: the entry's name inside the buffer.
+            let name = unsafe { std::slice::from_raw_parts(base.add(at + name_at) as *const u16, name_len) };
+            if name != [46] && name != [46, 46] {
+                let dir = attrs & A_DIRECTORY != 0;
+                out.push(Entry { name: OsString::from_wide(name), dir, link: attrs & A_REPARSE != 0 && tag & SURROGATE != 0, id, size: if dir { 0 } else { size.max(0) as u64 }, mtime: written.max(0) as u64 });
+                if out.len() > 1_000_000 {
+                    return None;
+                }
+            }
+            if next == 0 {
+                break;
+            }
+            at += next;
+        }
+    }
+}
+
 /// Whether the open folder has nothing in it (its listing, through its handle).
 fn guard_empty(h: HANDLE) -> bool {
     use windows_sys::Win32::Storage::FileSystem::{FILE_ID_BOTH_DIR_INFO, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx};
@@ -2207,7 +2987,8 @@ fn write_out(e: &std::io::Error) -> Out {
 fn root_failure(word: &'static str) -> Failure {
     match word {
         "changed" | "gone" | "not_a_folder" => Failure::new("changed", "The destination or a source folder is no longer the one the plan was made for, so the run stopped there (the rest waits: resume once it is back, or discard).").with_state("root_changed"),
-        "network" | "device" => Failure::refused("The destination or a source is no longer on this PC's own disks, so the run stopped there.", "needs_window"),
+        "network" => Failure::refused("The destination or a source is reached through a link onto another machine now, so the run stopped there.", "link"),
+        "device" => Failure::refused("The destination or a source is on a drive the command line cannot open folder by folder now, so the run stopped there.", "device"),
         w => Failure::refused("The destination or a source folder could not be walked to as itself, so the run stopped there.", core::declared_state(&comp::APP, w).unwrap_or("root_changed")),
     }
 }
@@ -2222,16 +3003,24 @@ fn counts(plan: &PlanFile, laid: &[Laid], st: &[RowState]) -> Counts {
             (_, Ask::Skip) => c.skipped += 1,
             (Some("done"), a) => {
                 c.done += 1;
+                if s.renamed {
+                    c.renamed += 1;
+                }
                 match a {
+                    // A folder a rename put in place was not made.
+                    Ask::Make if s.renamed => {}
                     Ask::Make => c.made += 1,
                     Ask::Merge => c.merged += 1,
                     Ask::Replace => c.replaced += 1,
                     _ => c.copied += 1,
                 }
                 if !l.dir && matches!(a, Ask::Copy | Ask::Replace | Ask::KeepBoth) {
-                    c.bytes += plan.rows[i].size;
+                    // A rename writes no bytes.
+                    if !s.renamed {
+                        c.bytes += plan.rows[i].size;
+                    }
                     if plan.mode == "move" {
-                        if s.source_gone {
+                        if s.gone() {
                             c.moved += 1;
                         } else {
                             c.source_kept += 1;
@@ -2258,17 +3047,17 @@ pub fn counts_j_pub(c: &Counts) -> J {
 
 fn counts_j(c: &Counts) -> J {
     obj! {
-        "rows": c.rows, "done": c.done, "copied": c.copied, "replaced": c.replaced, "made": c.made, "merged": c.merged,
+        "rows": c.rows, "done": c.done, "copied": c.copied, "replaced": c.replaced, "made": c.made, "merged": c.merged, "renamed": c.renamed,
         "moved": c.moved, "source_kept": c.source_kept, "skipped": c.skipped, "not_done": c.not_done, "changed": c.changed, "left": c.left,
     }
 }
 
 /// Why a run cannot be undone (None: it can): from the plan's mode and rule (undo itself passes the
 /// plan's, re-loaded and compared with the head; history shows the head's) and the run's state.
-pub(crate) fn undo_why(mode: &str, if_exists: &str, state: &str) -> Option<&'static str> {
+pub(crate) fn undo_why(mode: &str, if_exists: &str, state: &str, replaces: bool) -> Option<&'static str> {
     if mode == "move" {
         Some("move_run")
-    } else if matches!(if_exists, "overwrite" | "overwrite-older") {
+    } else if replaces || matches!(if_exists, "overwrite" | "overwrite-older") {
         Some("overwrite_rule")
     } else if state == "undone" {
         Some("undone")
@@ -2313,7 +3102,7 @@ fn rows_j(plan: &PlanFile, laid: &[Laid], st: &[RowState], limit: usize) -> (Vec
             _ => {}
         }
         if result == "done" && r.action != "skip" && !r.dir && plan_is_move(plan) {
-            v.push(("source_deleted", J::from(st[i].source_gone)));
+            v.push(("source_deleted", J::from(st[i].gone())));
         }
         if lossy {
             v.push(("lossy", J::from(true)));
@@ -2325,6 +3114,10 @@ fn rows_j(plan: &PlanFile, laid: &[Laid], st: &[RowState], limit: usize) -> (Vec
 
 fn plan_is_move(p: &PlanFile) -> bool {
     p.mode == "move"
+}
+
+fn plural_rows(n: u64) -> String {
+    crate::format::plural(n, "item", "items")
 }
 
 /// A run's summary from its numbers: what was changed first, then what was not.
@@ -2339,7 +3132,10 @@ fn run_summary(h: &Head, c: &Counts, halted: Option<Halt>) -> String {
     }
     let files = c.copied + c.replaced;
     let rows = |n: u64| crate::format::plural(n, "row", "rows");
-    s.push_str(&format!("{} {verb} ({})", crate::format::files(files), b(c.bytes)));
+    s.push_str(&format!("{} {verb} ({} written)", crate::format::files(files), b(c.bytes)));
+    if c.renamed > 0 {
+        s.push_str(&format!(", {} put in place by a rename on the same drive", plural_rows(c.renamed)));
+    }
     if c.replaced > 0 {
         s.push_str(&format!(", {} of them over a file that was there", count(c.replaced)));
     }
@@ -2359,10 +3155,16 @@ fn run_summary(h: &Head, c: &Counts, halted: Option<Halt>) -> String {
     s
 }
 
-fn result_doc(h: &Head, plan: &PlanFile, laid: &[Laid], st: &[RowState], limit: usize, halted: Option<Halt>, cleaned: (u64, u64, u64)) -> (J, Option<Failure>) {
+/// Whether a plan can replace files: its rule, or a row it decided to replace (its own answer).
+pub(crate) fn plan_replaces(plan: &PlanFile) -> bool {
+    matches!(plan.if_exists.as_str(), "overwrite" | "overwrite-older") || plan.rows.iter().any(|r| r.action == "replace")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn result_doc(h: &Head, plan: &PlanFile, laid: &[Laid], st: &[RowState], limit: usize, halted: Option<Halt>, cleaned: (u64, u64, u64), dest_made: u64) -> (J, Option<Failure>) {
     let c = counts(plan, laid, st);
     let (items, total) = rows_j(plan, laid, st, limit);
-    let undo = undo_why(&plan.mode, &plan.if_exists, &h.state);
+    let undo = undo_why(&plan.mode, &plan.if_exists, &h.state, plan_replaces(plan));
     let result = J::result(
         run_summary(h, &c, halted),
         vec![
@@ -2372,6 +3174,7 @@ fn result_doc(h: &Head, plan: &PlanFile, laid: &[Laid], st: &[RowState], limit: 
             ("mode", J::from(h.mode.as_str())),
             ("verify", J::from(h.verify)),
             ("dest", comp::path_j(&crate::paths::short(&h.dest))),
+            ("dest_made", J::from(dest_made)),
             ("counts", counts_j(&c)),
             ("bytes", obj! { "written": c.bytes, "to_write": h.to_write }),
             ("temps_removed", J::from(cleaned.0)),
@@ -2401,12 +3204,12 @@ pub struct Want {
     pub verify: bool,
     pub limit: usize,
     pub retry: bool,
-    /// `--move` given on apply's (or resume's) own line: a move plan is carried out only when the
-    /// caller says the move again (COPYW-N-4).
+    /// `--move` given on apply's (or resume's) own line: optional (the plan's mode decides),
+    /// refused for a plan that copies.
     pub mv: bool,
 }
 
-/// The plan of this id read from the plans folder held as itself: format 2, this app, at most 30
+/// The plan of this id read from the plans folder held as itself: format 3, this app, at most 30
 /// days old; its rows laid out.
 fn load_plan(svc: &Services, id: &str) -> Result<(PlanFile, Vec<Laid>, OwnFolder), Failure> {
     let p = plans(svc).map_err(|f| if f.code == "not_found" { Failure::new("not_found", "There is no such plan (plan saves them; they are kept 30 days).").with_value(OsStr::new(id)) } else { f })?;
@@ -2436,14 +3239,21 @@ fn load_plan(svc: &Services, id: &str) -> Result<(PlanFile, Vec<Laid>, OwnFolder
     Ok((plan, laid, p))
 }
 
-/// The mode the caller states on apply's or resume's own line must be the plan's: a move only with
-/// `--move` given again, a copy never with it (COPYW-N-4: a plan edited from copy to move is refused).
+/// The plan's mode decides (the plan binds it, in its digest; the owner's direction 2026-11-25:
+/// a move need not be said twice). `--move` on apply's or resume's own line for a plan that copies
+/// is a contradiction: refused.
 fn same_mode(plan: &PlanFile, a: &Want) -> Result<(), Failure> {
     match (plan.mode.as_str(), a.mv) {
-        ("move", false) => Err(Failure::refused("This plan moves files (its originals are deleted): say so again with --move on this command line, so nothing was done.", "mode_mismatch")),
         ("copy", true) => Err(Failure::refused("This plan copies; --move was given, so nothing was done.", "mode_mismatch")),
         _ => Ok(()),
     }
+}
+
+/// Whether the plan's destination is on another machine (a share, or a drive letter mapped to one
+/// now): there a file system may give no ids, and rows are proved by size and time instead.
+fn dest_on_server(svc: &Services, plan: &PlanFile) -> bool {
+    let text = plan.dest_base.as_deref().unwrap_or(&plan.dest);
+    guard::check_path(&comp::plain_form(text), &svc.cwd, &plan_places(svc, plan)).is_ok_and(|c| (svc.net)(&c).is_some())
 }
 
 /// What each conflict row's action must be, re-derived from the plan's own facts (the rule, the
@@ -2452,7 +3262,7 @@ fn same_mode(plan: &PlanFile, a: &Want) -> Result<(), Failure> {
 /// folders, or by the rule; a replace only under `overwrite`/`overwrite-older`. A plan whose rows
 /// say otherwise was edited (`plan_damaged`). A source row inside VibeCopy's own folders must be
 /// skipped (`own`, COPYW-N-9).
-fn rows_rederived(plan: &PlanFile, own: &[PathBuf]) -> Result<(), Failure> {
+fn rows_rederived(plan: &PlanFile, own: &[PathBuf], on_server: bool) -> Result<(), Failure> {
     use crate::conflict::{Action, Meta};
     let policy = comp::policy_of(&plan.if_exists);
     let damaged = |k: usize, why: &str| Failure::refused("A row of the plan is not what plan decided for it (the plan file was edited), so nothing was done; make a new plan.", "plan_damaged").with_detail(format!("row {k}: {why}"));
@@ -2466,22 +3276,35 @@ fn rows_rederived(plan: &PlanFile, own: &[PathBuf]) -> Result<(), Failure> {
         if in_own && !(r.action == "skip" && note == Some("own_folder")) {
             return Err(damaged(k, "a source inside VibeCopy's own folders is not skipped"));
         }
+        // A row's own answer (--set): one of the three words, only on a row with a file there that
+        // its rule would otherwise decide (never on a twin or the file onto itself).
+        let answer = match r.answer.as_deref() {
+            None => None,
+            Some(w) => match comp::choice_of(w) {
+                Some(c) if r.there.is_some() && !r.dir && !matches!(note, Some("same_file" | "twin")) => Some(c),
+                _ => return Err(damaged(k, "an answer on a row that takes none")),
+            },
+        };
+        // An identity where a file or folder was there: required on this PC's disks; on a server
+        // that gives none, size and time stand alone.
+        let there_bound = r.there_id.is_some() || on_server;
         let ok = match (r.action.as_str(), r.dir, r.there.as_ref()) {
             ("skip", _, _) if r.link || matches!(note, Some("own_folder")) => true,
-            ("make" | "merge", true, None) => r.action == "make" || r.there_id.is_some(),
+            ("make" | "merge", true, None) => r.action == "make" || there_bound,
             ("keep_both", true, None) => note == Some("same_file"),
             ("unreadable" | "blocked" | "unknown" | "not_checked", _, _) => true,
             ("copy", false, None) => true,
             ("keep_both", false, None) => note == Some("twin"),
             (_, false, Some(_)) if matches!(note, Some("same_file" | "twin")) => r.action == "keep_both",
             (a, false, Some(there)) => {
-                let want = match crate::conflict::decide(policy, None, Meta { size: r.size, mtime: r.mtime }, *there) {
+                let want = match crate::conflict::decide(policy, answer, Meta { size: r.size, mtime: r.mtime }, *there) {
                     Action::Ask => "ask",
                     Action::Skip(_) => "skip",
                     Action::Overwrite => "replace",
                     Action::KeepBoth => "keep_both",
                 };
-                a == want && (a != "replace" || (matches!(plan.if_exists.as_str(), "overwrite" | "overwrite-older") && r.there_id.is_some()))
+                let replace_allowed = matches!(plan.if_exists.as_str(), "overwrite" | "overwrite-older") || answer == Some(crate::conflict::Choice::Overwrite);
+                a == want && (a != "replace" || (replace_allowed && there_bound))
             }
             _ => false,
         };
@@ -2494,12 +3317,12 @@ fn rows_rederived(plan: &PlanFile, own: &[PathBuf]) -> Result<(), Failure> {
 
 
 
-/// A plan's rows judged as apply takes them: an `ask` row is the person's question (needs_window);
+/// A plan's rows judged as apply takes them: a row still asking (no rule, no answer of its own),
 /// rows that cannot be applied, or a plan that says it is not ready, are not_ready.
-fn appliable(plan: &PlanFile, own: &[PathBuf]) -> Result<(), Failure> {
-    rows_rederived(plan, own)?;
+fn appliable(svc: &Services, plan: &PlanFile, own: &[PathBuf]) -> Result<(), Failure> {
+    rows_rederived(plan, own, dest_on_server(svc, plan))?;
     if plan.rows.iter().any(|r| r.action == "ask") || plan.if_exists == "ask" && plan.refusals.iter().any(|r| r == "conflicts") {
-        return Err(Failure::refused("The plan leaves files already at the destination to a person's answer (--if-exists ask); that question is VibeCopy's window's, so nothing was done. Make a new plan with a rule.", "needs_window"));
+        return Err(Failure::refused("Files already at the destination wait for an answer (the plan's refusal conflicts), so nothing was done. Make a new plan with --if-exists, or --set for each file.", "not_ready").with_items(vec![J::from("conflicts")]));
     }
     let stuck = plan.rows.iter().any(|r| matches!(r.action.as_str(), "blocked" | "unknown" | "not_checked") || (r.action == "unreadable" && r.dir));
     if stuck || !plan.ready {
@@ -2514,7 +3337,7 @@ fn appliable(plan: &PlanFile, own: &[PathBuf]) -> Result<(), Failure> {
 pub fn precheck_apply(svc: &Services, plan_id: &str, mv: bool) -> Result<(), Failure> {
     let (plan, _, p) = load_plan(svc, plan_id)?;
     same_mode(&plan, &Want { verify: false, limit: 0, retry: false, mv })?;
-    appliable(&plan, &comp::own_long(svc))?;
+    appliable(svc, &plan, &comp::own_long(svc))?;
     if p.read_capped(&format!("{plan_id}.applied"), 4096).is_ok() {
         return Err(Failure::refused("This plan was applied already: a plan is applied once (resume or history follow its run). Make a new plan.", "done"));
     }
@@ -2561,12 +3384,99 @@ fn me() -> Owner {
     Owner { pid, started: core::process_started(pid).unwrap_or(0) }
 }
 
-/// The destination folders the run writes into, by identity: the destination and every folder of
-/// the plan it merges into.
-fn dest_ids(plan: &PlanFile) -> Vec<(u64, [u8; 16])> {
-    let mut v: Vec<(u64, [u8; 16])> = plan.dest_id.as_deref().and_then(parse_id).into_iter().collect();
-    v.extend(plan.rows.iter().filter(|r| r.dir && r.action == "merge").filter_map(|r| r.there_id.as_deref().and_then(parse_id)));
+/// The destination folders the run writes into, as lock keys: the destination by its path (a
+/// destination still to make has nothing else) and by identity, and every folder of the plan it
+/// merges into by identity (by its path where the server gives no ids).
+fn dest_keys(plan: &PlanFile) -> Vec<String> {
+    let mut v = vec![text_key(&plan.dest)];
+    v.extend(plan.dest_id.as_deref().and_then(parse_id).map(lock_key));
+    for r in plan.rows.iter().filter(|r| r.dir && r.action == "merge") {
+        v.push(match r.there_id.as_deref().and_then(parse_id) {
+            Some(id) => lock_key(id),
+            None => text_key(&plan.dest.join(&r.rel)),
+        });
+    }
     v
+}
+
+/// Sources a move may have renamed or emptied away already, as the journal tells it: one whose top
+/// row was renamed (or about to be), or whose file was deleted after its copy.
+fn gone_sources(plan: &PlanFile, st: &[RowState]) -> Vec<bool> {
+    let mut v = vec![false; plan.sources.len()];
+    for (i, r) in plan.rows.iter().enumerate() {
+        if r.rel.components().count() == 1
+            && let Some(s) = st.get(i)
+            && (s.gone() || s.rename_started)
+            && let Some(g) = v.get_mut(r.source)
+        {
+            *g = true;
+        }
+    }
+    v
+}
+
+/// The destination's missing folders made (a destination the plan says is not there), each by
+/// handle under the one above it, starting at its nearest folder that was there (reached and proved
+/// by identity again): a line before each is made and one after, so a kill leaves nothing the next
+/// attempt cannot settle. A folder already at a name: this run's when the journal recorded it (the
+/// same identity, else the destination changed), adopted when an "about to make" line came before
+/// a kill and it is an empty plain folder, else someone else's (taken as the window's
+/// `create_dir_all` takes it, never this run's to undo). A link there refuses. Then the
+/// destination's identity is known (`proven.dest.id`). Returns how many this run has made in all.
+fn make_dest(svc: &Services, log: &mut Log, proven: &mut Proven, chain: &[DestLevel]) -> Result<u64, Failure> {
+    let Some(m) = &proven.make else { return Ok(0) };
+    let (base_checked, base_id, names) = (m.base.checked.clone(), m.base.id, m.names.clone());
+    let given = proven.dest.checked.shown();
+    let changed = |why: &str| Failure::new("changed", why.to_string()).with_state("dest_changed").with_path(&given);
+    let put = |log: &mut Log, e: Ev| log.put(&e).map_err(|err| Failure::new("io", "The run's journal could not be written, so no destination folder was made.").with_detail(core::os_words(&err)));
+    let base = reach(svc, &base_checked).map_err(|r| walk_refusal("destination", &given, r))?;
+    if !base.is_folder() || identity(base.folder_raw()) != base_id {
+        return Err(changed("The folder the destination is made in is not the folder the plan was made for, so nothing was done."));
+    }
+    let mut cur: Option<OwnedHandle> = None;
+    let mut made = 0u64;
+    for (k, name) in names.iter().enumerate() {
+        let parent = cur.as_ref().map_or(base.folder_raw(), raw);
+        let lv = chain.get(k).cloned().unwrap_or_default();
+        let h = match open_child_dir(parent, name) {
+            Ok(h) => {
+                let id = identity(raw(&h));
+                match &lv.id {
+                    Some(rec) => {
+                        if rec.as_deref().and_then(parse_id) != id {
+                            return Err(changed("A destination folder this run made is not that folder any more, so the run stopped there."));
+                        }
+                        made += u64::from(lv.made);
+                    }
+                    None => {
+                        let ours = lv.mkdir && guard_empty(raw(&h));
+                        put(log, Ev::DestDir { level: k as u32, id: id.map(comp::id_text), made: ours })?;
+                        made += u64::from(ours);
+                    }
+                }
+                h
+            }
+            Err(Open::Missing) => {
+                put(log, Ev::DestMkdir { level: k as u32 })?;
+                dev_pause("after_dest_mkdir_record");
+                let h = match nt_open(parent, &units(name), LIST | TRAVERSE | READ_ATTRS | SYNC, SHARE_ALL, FILE_CREATE, DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS) {
+                    Ok(h) => h,
+                    Err(ST_COLLISION) => return Err(changed("Something took a destination folder's name while it was being made, so the run stopped there.")),
+                    Err(s) => return Err(Failure::new("io", "A destination folder could not be made, so nothing was copied.").with_detail(core::os_words(&status_io(s))).with_path(&given)),
+                };
+                put(log, Ev::DestDir { level: k as u32, id: identity(raw(&h)).map(comp::id_text), made: true })?;
+                made += 1;
+                h
+            }
+            Err(Open::Link) => return Err(Failure::refused("A folder of the destination is a link now, which the command line does not follow, so nothing was done.", "link").with_path(&given)),
+            Err(Open::NotFolder) => return Err(changed("A file has the name of a destination folder to make, so nothing was done.")),
+            Err(Open::Io(e)) => return Err(Failure::new("io", "A destination folder could not be opened, so nothing was copied.").with_detail(core::os_words(&e)).with_path(&given)),
+            Err(Open::Root(w)) => return Err(root_failure(w)),
+        };
+        cur = Some(h);
+    }
+    proven.dest.id = cur.as_ref().map_or_else(|| identity(base.folder_raw()), |h| identity(raw(h)));
+    Ok(made)
 }
 
 /// The bytes still to write: every file row not done yet.
@@ -2586,14 +3496,16 @@ pub fn apply(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, hook
 fn apply_inner(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, hooks: Hooks) -> Result<core::Outcome<J>, Failure> {
     let (plan, laid, plans_folder) = load_plan(svc, plan_id)?;
     same_mode(&plan, a)?;
-    appliable(&plan, &comp::own_long(svc))?;
-    let proven = prove(svc, &plan)?;
+    appliable(svc, &plan, &comp::own_long(svc))?;
+    let mut proven = prove(svc, &plan, &[])?;
     let st = vec![RowState::default(); laid.len()];
     let to_write = still_to_write(&plan, &laid, &st);
-    // The free space measured again, on the destination's own volume.
-    let w = guard::walk(&proven.dest.checked, PERSON).map_err(|r| walk_refusal("destination", &plan.dest, r))?;
-    let free = crate::copy::free_space(w.as_path()).ok();
-    drop(w);
+    // The free space measured again, on the destination's own volume (or the folder a new one is
+    // made in).
+    let at = proven.make.as_ref().map_or(&proven.dest, |m| &m.base);
+    let r = reach(svc, &at.checked).map_err(|r| walk_refusal("destination", &plan.dest, r))?;
+    let free = crate::copy::free_space(&r.space_at(&at.checked)).ok();
+    drop(r);
     match free {
         Some(f) if f >= to_write => {}
         Some(f) => return Err(Failure::refused("There is not enough free space at the destination for what the plan writes, so nothing was done.", "not_enough_space").with_detail(format!("{f} bytes free, {to_write} to write"))),
@@ -2606,7 +3518,7 @@ fn apply_inner(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, ho
         None => new_run_id(&c, &stamp_now()),
     };
     let run_lock = take_run_lock(&c, &id)?;
-    let dest_locks = take_dest_locks(&c, &dest_ids(&plan))?;
+    let dest_locks = take_dest_locks(&c, &dest_keys(&plan))?;
     let _locks = Locks { _run: run_lock, _dest: dest_locks };
     if c.read_capped(&format!("{id}.json"), HEAD_CAP).is_ok() {
         return Err(Failure::new("busy", "A run of that id exists already.").with_state("running"));
@@ -2631,6 +3543,7 @@ fn apply_inner(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, ho
         counts: counts(&plan, &laid, &st),
         to_write,
         digest: plan.digest.clone().unwrap_or_default(),
+        replaces: plan_replaces(&plan),
     };
     write_head(&c, &head).map_err(|f| Failure { message: "The run's record could not be written, so nothing was copied.".into(), ..f })?;
     dev_pause("after_head_record");
@@ -2640,9 +3553,21 @@ fn apply_inner(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, ho
         return Err(f);
     }
     dev_pause("after_mark");
-    let log = Log::create(&c, &id, 1)?;
+    let mut log = Log::create(&c, &id, 1)?;
     dev_pause("after_head");
-    Ok(work(svc, &c, &mut head, &plan, laid, st, &proven, log, a, hooks, Prior::fresh()))
+    let mut prior = Prior::fresh();
+    prior.dest_made = made_or_pause(svc, &c, &mut head, &mut log, &mut proven, &[])?;
+    Ok(work(svc, &c, &mut head, &plan, laid, st, &proven, log, a, hooks, prior))
+}
+
+/// `make_dest`, and when it fails the run's head says paused (resume tries again), never running.
+fn made_or_pause(svc: &Services, c: &OwnFolder, head: &mut Head, log: &mut Log, proven: &mut Proven, chain: &[DestLevel]) -> Result<u64, Failure> {
+    make_dest(svc, log, proven, chain).inspect_err(|_| {
+        head.state = "paused".into();
+        head.owner = None;
+        head.updated = (svc.now_ms)();
+        let _ = write_head(c, head);
+    })
 }
 
 /// The plan's mark (`<plan>.applied`), made no-replace, naming this run and the plan's digest: a
@@ -2687,16 +3612,18 @@ pub(crate) struct Prior {
     named: HashSet<String>,
     refused: u64,
     sweep: bool,
+    /// Destination folders this run has made (`make_dest`).
+    dest_made: u64,
 }
 
 impl Prior {
     fn fresh() -> Prior {
-        Prior { named: HashSet::new(), refused: 0, sweep: false }
+        Prior { named: HashSet::new(), refused: 0, sweep: false, dest_made: 0 }
     }
 
     fn of(evs: &[Ev], refused: u64) -> Prior {
         let named = evs.iter().filter_map(|e| if let Ev::Temp { name, .. } | Ev::Made { name, .. } | Ev::Gone { name, .. } = e { Some(name.clone()) } else { None }).collect();
-        Prior { named, refused, sweep: true }
+        Prior { named, refused, sweep: true, dest_made: 0 }
     }
 }
 
@@ -2730,23 +3657,26 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     let (plan, laid, plans_folder) = load_plan(svc, &head.plan).map_err(|f| if f.code == "not_found" || f.state == Some("expired") { Failure::refused("The run's plan is gone or older than 30 days, so the run cannot be resumed (discard ends it).", "plan_gone") } else { f })?;
     same_run(&head, &plan)?;
     same_mode(&plan, a)?;
-    appliable(&plan, &comp::own_long(svc))?;
-    let proven = prove(svc, &plan)?;
-    let dest_locks = take_dest_locks(&c, &dest_ids(&plan))?;
+    appliable(svc, &plan, &comp::own_long(svc))?;
+    // The journal first: a source this run's move renamed or emptied away is not missed.
+    let (evs, refused) = read_journal(&c, &id)?;
+    let st = rebuild(laid.len(), &evs, plan.mode == "move");
+    let mut proven = prove(svc, &plan, &gone_sources(&plan, &st))?;
+    let dest_locks = take_dest_locks(&c, &dest_keys(&plan))?;
     let _locks = Locks { _run: run_lock, _dest: dest_locks };
     // The plan's mark names this run (a kill between the head and the mark left none: made now).
     claim_plan(&plans_folder, &plan, &id)?;
-    let (evs, refused) = read_journal(&c, &id)?;
-    let st = rebuild(laid.len(), &evs);
-    let prior = Prior::of(&evs, refused);
+    let mut prior = Prior::of(&evs, refused);
     head.attempts += 1;
     head.state = "running".into();
     head.owner = Some(me());
     head.updated = (svc.now_ms)();
     head.verify = head.verify || a.verify;
     write_head(&c, &head)?;
-    let log = Log::create(&c, &id, head.attempts)?;
+    let mut log = Log::create(&c, &id, head.attempts)?;
     dev_pause("after_resume_head");
+    let chain = dest_chain(plan.dest_make.len(), &evs);
+    prior.dest_made = made_or_pause(svc, &c, &mut head, &mut log, &mut proven, &chain)?;
     Ok(work(svc, &c, &mut head, &plan, laid, st, &proven, log, a, hooks, prior))
 }
 
@@ -2757,7 +3687,10 @@ fn work(svc: &Services, c: &OwnFolder, head: &mut Head, plan: &PlanFile, laid: V
     let bytes_done = st.iter().zip(&laid).enumerate().filter(|(_, (s, l))| s.result.as_deref() == Some("done") && !l.dir && matches!(l.ask, Ask::Copy | Ask::Replace | Ask::KeepBoth)).map(|(i, _)| plan.rows[i].size).sum::<u64>();
     let bytes_total = still_to_write(plan, &laid, &st) + bytes_done;
     let rows_done = st.iter().filter(|s| finished(s)).count() as u64;
+    let dest_made = prior.dest_made;
     let mut w = Work {
+        svc,
+        no_rename: HashSet::new(),
         plan,
         laid,
         st,
@@ -2792,7 +3725,7 @@ fn work(svc: &Services, c: &OwnFolder, head: &mut Head, plan: &PlanFile, laid: V
         "done".into()
     };
     let saved = write_head(c, head);
-    let (result, mut error) = result_doc(head, plan, &w.laid, &w.st, a.limit, w.halted, (w.cleaned, w.cleaned_left, w.unlisted));
+    let (result, mut error) = result_doc(head, plan, &w.laid, &w.st, a.limit, w.halted, (w.cleaned, w.cleaned_left, w.unlisted), dest_made);
     if let Some(Fatal(f)) = fatal {
         error = Some(Failure { code: if c2.done > 0 { "partial" } else { f.code }, ..f });
     }
@@ -2810,11 +3743,13 @@ fn work(svc: &Services, c: &OwnFolder, head: &mut Head, plan: &PlanFile, laid: V
 type Cleaned = (Vec<Laid>, Vec<RowState>, (u64, u64, u64));
 
 #[allow(clippy::too_many_arguments)]
-fn clean_only(c: &OwnFolder, head: &Head, plan: &PlanFile, laid: Vec<Laid>, st: Vec<RowState>, proven: &Proven, attempt: u32, prior: Prior) -> Result<Cleaned, Failure> {
+fn clean_only(svc: &Services, c: &OwnFolder, head: &Head, plan: &PlanFile, laid: Vec<Laid>, st: Vec<RowState>, proven: &Proven, attempt: u32, prior: Prior) -> Result<Cleaned, Failure> {
     let log = Log::create(c, &head.id, attempt)?;
     let halt = || None;
     let mut sink = |_: &Progress| {};
     let mut w = Work {
+        svc,
+        no_rename: HashSet::new(),
         plan,
         laid,
         st,
@@ -2844,49 +3779,76 @@ fn clean_only(c: &OwnFolder, head: &Head, plan: &PlanFile, laid: Vec<Laid>, st: 
     Ok((w.laid, w.st, (w.cleaned, w.cleaned_left, w.unlisted)))
 }
 
+/// A run opened for discard or undo.
+struct Opened {
+    c: OwnFolder,
+    _lock: guard::Lock,
+    head: Head,
+    plan: PlanFile,
+    laid: Vec<Laid>,
+    st: Vec<RowState>,
+    /// The destination proved again; None for a destination this run was to make and never made
+    /// whole (no row of it wrote anything there).
+    proven: Option<Proven>,
+    prior: Prior,
+    chain: Vec<DestLevel>,
+}
+
 /// The run read for discard or undo: its lock taken, head, plan (to know the rows), journal, and
-/// the destination proved again (the sources are not needed).
-#[allow(clippy::type_complexity)]
-fn open_run(svc: &Services, id: &str) -> Result<(OwnFolder, guard::Lock, Head, PlanFile, Vec<Laid>, Vec<RowState>, Proven, Prior), Failure> {
+/// the destination proved again (the sources are not needed): by the plan's identity, or for a
+/// destination this run made, by the identity its journal recorded making it with.
+fn open_run(svc: &Services, id: &str) -> Result<Opened, Failure> {
     let c = copies(svc, false).map_err(|f| if f.code == "not_found" { Failure::new("not_found", "There is no such copy run (history lists them).").with_value(OsStr::new(id)) } else { f })?;
     let lock = take_run_lock(&c, id)?;
     let head = read_head(&c, id)?;
     let (plan, laid, _p) = load_plan(svc, &head.plan).map_err(|f| if f.code == "not_found" || f.state == Some("expired") { Failure::refused("The run's plan is gone or older than 30 days, so what the run made can no longer be told row by row.", "plan_gone") } else { f })?;
     same_run(&head, &plan)?;
     let (evs, refused) = read_journal(&c, id)?;
-    let st = rebuild(laid.len(), &evs);
+    let st = rebuild(laid.len(), &evs, plan.mode == "move");
     let prior = Prior::of(&evs, refused);
-    // The destination alone, judged and walked again by identity.
-    let places = SessionPlaces(svc);
+    let chain = dest_chain(plan.dest_make.len(), &evs);
+    let want = if plan.dest_make.is_empty() {
+        plan_id(&plan.dest_id)?
+    } else {
+        match chain.last().and_then(|l| l.id.clone()) {
+            Some(rec) => rec.as_deref().and_then(parse_id),
+            None => return Ok(Opened { c, _lock: lock, head, plan, laid, st, proven: None, prior, chain }),
+        }
+    };
+    // The destination alone, judged and reached again by identity.
+    let places = plan_places(svc, &plan);
     let judge = Judge { places: &places, cwd: &svc.cwd, look: &svc.look, probe: &*svc.probe };
-    let dest = match judge.judge(&plan.dest) {
+    let dest = match judge.judge(&comp::plain_form(&plan.dest)) {
         Ok((c, What::Folder)) => c,
         Ok(_) | Err(Refused::Missing) => return Err(Failure::new("changed", "The destination folder is no longer there, so nothing was done.").with_state("gone").with_path(&plan.dest)),
         Err(r) => return Err(comp::refused("destination", &plan.dest, r)),
     };
-    let w = guard::walk(&dest, PERSON).map_err(|r| walk_refusal("destination", &plan.dest, r))?;
-    let now = w.folder().and_then(|h| identity(h.as_raw_handle() as HANDLE));
-    let want = plan.dest_id.as_deref().and_then(parse_id);
-    if want.is_none() || now != want {
+    let r = reach(svc, &dest).map_err(|r| walk_refusal("destination", &plan.dest, r))?;
+    if !r.is_folder() || identity(r.folder_raw()) != want {
         return Err(Failure::new("changed", "The destination folder is not the folder the run copied into, so nothing was done.").with_state("dest_changed").with_path(&plan.dest));
     }
-    drop(w);
-    let proven = Proven { dest: Root { checked: dest, id: want, what: What::Folder }, sources: Vec::new() };
-    Ok((c, lock, head, plan, laid, st, proven, prior))
+    drop(r);
+    let proven = Proven { dest: Root { checked: dest, id: want, what: What::Folder, gone: false }, sources: Vec::new(), make: None };
+    Ok(Opened { c, _lock: lock, head, plan, laid, st, proven: Some(proven), prior, chain })
 }
 
 /// `discard <run id>`: a paused, interrupted or partial run ended for good: its temporary files
-/// removed, what was copied whole kept.
+/// removed, what was copied whole kept (destination folders it made too).
 pub fn discard(svc: &Services, id: &str) -> core::Outcome<J> {
     let r = (|| -> Result<J, Failure> {
-        let (c, _lock, mut head, plan, laid, st, proven, prior) = open_run(svc, id)?;
+        let o = open_run(svc, id)?;
+        let (c, mut head, plan) = (o.c, o.head, o.plan);
         match head.state.as_str() {
             "running" | "paused" | "partial" => {}
             "done" => return Err(Failure::refused("That run is done: there is nothing to discard (undo takes a copy run back).", "done")),
             _ => return Err(Failure::refused("That run was discarded or undone already.", if head.state == "discarded" { "discarded" } else { "undone" })),
         }
         let attempt = head.attempts + 1;
-        let (laid, st, cleaned) = clean_only(&c, &head, &plan, laid, st, &proven, attempt, prior)?;
+        // A destination never made whole: no row wrote there, so no temporary file can be there.
+        let (laid, st, cleaned) = match &o.proven {
+            Some(p) => clean_only(svc, &c, &head, &plan, o.laid, o.st, p, attempt, o.prior)?,
+            None => (o.laid, o.st, (0, o.prior.refused, 0)),
+        };
         head.attempts = attempt;
         head.state = "discarded".into();
         head.owner = None;
@@ -2902,24 +3864,69 @@ pub fn discard(svc: &Services, id: &str) -> core::Outcome<J> {
     }
 }
 
+/// The destination folders a run made, removed deepest first: each only when the journal says this
+/// run made it, it is empty and it still has the identity it was made with, reached from the folder
+/// the plan made them in (proved by identity) by handle, name by name. Its outcome in the journal.
+/// Returns how many went, and the paths (below that folder) of those left.
+fn undo_dest_chain(svc: &Services, log: &mut Log, plan: &PlanFile, chain: &[DestLevel]) -> (u64, Vec<String>) {
+    let names: Vec<OsString> = plan.dest_make.iter().map(|n| n.as_os_str().to_os_string()).collect();
+    let mut removed = 0u64;
+    let mut left = Vec::new();
+    let base = plan.dest_base.as_deref().map(comp::plain_form).and_then(|b| guard::check_path(&b, &svc.cwd, &plan_places(svc, plan)).ok());
+    let want_base = plan.dest_base_id.as_deref().and_then(parse_id);
+    for k in (0..names.len()).rev() {
+        let Some(lv) = chain.get(k) else { continue };
+        if !lv.made || lv.undone {
+            continue;
+        }
+        let shown = names[..=k].iter().map(|n| n.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\\");
+        let id = lv.id.clone().flatten().as_deref().and_then(parse_id);
+        let gone = (|| {
+            let r = reach(svc, base.as_ref()?).ok()?;
+            if !r.is_folder() || identity(r.folder_raw()) != want_base {
+                return None;
+            }
+            let mut cur: Option<OwnedHandle> = None;
+            for n in &names[..k] {
+                cur = Some(open_child_dir(cur.as_ref().map_or(r.folder_raw(), raw), n).ok()?);
+            }
+            Some(drop_empty_folder(cur.as_ref().map_or(r.folder_raw(), raw), &names[k], id))
+        })()
+        .unwrap_or(false);
+        let _ = log.put(&Ev::DestUndone { level: k as u32, removed: gone });
+        if gone {
+            removed += 1;
+        } else {
+            left.push(shown);
+        }
+    }
+    (removed, left)
+}
+
 /// `undo <run id>`: every file this run made (its journal's placed lines, not a replace) removed
 /// when it is still exactly as made (identity, size, time), then every folder it made when empty
-/// and still that folder; nothing else.
+/// and still that folder (the destination folders it made last); nothing else.
 pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
     let r = (|| -> Result<(J, Option<Failure>), Failure> {
-        let (c, _lock, mut head, plan, laid, st, proven, prior) = open_run(svc, id)?;
+        let o = open_run(svc, id)?;
+        let (c, mut head, plan, chain) = (o.c, o.head, o.plan, o.chain);
         // Every rule from the PLAN (re-loaded, digest-checked, the head compared with it).
-        if let Some(why) = undo_why(&plan.mode, &plan.if_exists, &head.state) {
+        if let Some(why) = undo_why(&plan.mode, &plan.if_exists, &head.state, plan_replaces(&plan)) {
             let msg = match why {
                 "move_run" => "That run moved files: the way back is a move (plan it), so nothing was undone.",
-                "overwrite_rule" => "That run's plan could replace files, and a replaced file is gone, so the command line does not undo it.",
+                "overwrite_rule" => "That run's plan could replace files (its rule, or a file's own overwrite answer), and a replaced file is gone, so the command line does not undo it.",
                 _ => "That run was undone already.",
             };
             return Err(Failure::refused(msg, why));
         }
-        let dest_locks = take_dest_locks(&c, &dest_ids(&plan))?;
+        let dest_locks = take_dest_locks(&c, &dest_keys(&plan))?;
         let attempt = head.attempts + 1;
-        let (laid, mut st, cleaned) = clean_only(&c, &head, &plan, laid, st, &proven, attempt + 1, prior)?;
+        // A destination never made whole: no row wrote there; only its folders made go.
+        let (laid, mut st, cleaned) = match &o.proven {
+            Some(p) => clean_only(svc, &c, &head, &plan, o.laid, o.st, p, attempt + 1, o.prior)?,
+            None => (o.laid, o.st, (0, o.prior.refused, 0)),
+        };
+        let proven = o.proven;
         let mut log = Log::create(&c, &head.id, attempt)?;
         let mut removed = 0u64;
         let mut folders_removed = 0u64;
@@ -2937,8 +3944,10 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
             }
         };
         let mut fold: Option<(PathBuf, FolderH)> = None;
-        // Files first, newest first.
-        for i in (0..laid.len()).rev() {
+        // Files first, newest first (none when the destination was never made whole).
+        let rows_there = if proven.is_some() { laid.len() } else { 0 };
+        for i in (0..rows_there).rev() {
+            let Some(p) = &proven else { break };
             let Some(PlacedRec { id: pid, size, mtime, replaced, .. }) = st[i].placed.clone() else { continue };
             if replaced || st[i].undone.as_deref() == Some("removed") || laid[i].dir {
                 continue;
@@ -2950,9 +3959,9 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
                 continue;
             }
             let rel = laid[i].tdir.clone();
-            if fold.as_ref().is_none_or(|(p, _)| *p != rel) {
+            if fold.as_ref().is_none_or(|(at, _)| *at != rel) {
                 fold = None;
-                match proven.dest.open(&rel) {
+                match p.dest.open(svc, &rel) {
                     Ok(h) => fold = Some((rel.clone(), h)),
                     Err(Open::Root(w)) => return Err(root_failure(w)),
                     Err(_) => {
@@ -2967,7 +3976,7 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
                 Err(ST_SHARING) => Some("in_use"),
                 Err(_) => Some("cannot_open"),
                 Ok(h) => match info(raw(&h)) {
-                    Ok(x) if !x.is_link() && x.attrs & A_REPARSE == 0 && x.id.map(comp::id_text).as_deref() == Some(pid.as_str()) && x.size == size && x.mtime == mtime && x.links == 1 => {
+                    Ok(x) if !x.is_link() && x.attrs & A_REPARSE == 0 && comp::id_text(x.id.unwrap_or_default()) == pid && x.size == size && x.mtime == mtime && x.links == 1 => {
                         if delete_by(raw(&h)).is_ok() {
                             None
                         } else {
@@ -2992,13 +4001,14 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
         }
         fold = None;
         // Then the folders it made, deepest first, only empty and only that folder.
-        for i in (0..laid.len()).rev() {
+        for i in (0..rows_there).rev() {
+            let Some(p) = &proven else { break };
             let Some(did) = st[i].dir.clone() else { continue };
             // Only a folder the plan makes (never one it merges into).
             if st[i].undone.as_deref() == Some("removed") || laid[i].ask != Ask::Make || !laid[i].dir {
                 continue;
             }
-            let gone = match proven.dest.open(&laid[i].tdir) {
+            let gone = match p.dest.open(svc, &laid[i].tdir) {
                 Ok(h) => drop_empty_folder(h.raw(), &laid[i].tname, parse_id(&did)),
                 Err(Open::Root(w)) => return Err(root_failure(w)),
                 Err(_) => false,
@@ -3012,6 +4022,16 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
             }
         }
         drop(fold);
+        drop(proven);
+        // Last, the destination folders this run made (deepest first, each only empty and itself).
+        let (chain_removed, chain_left) = undo_dest_chain(svc, &mut log, &plan, &chain);
+        folders_removed += chain_removed;
+        for path in chain_left {
+            left_total += 1;
+            if left.len() < limit {
+                left.push(J::obj(vec![("path", J::Str(path)), ("why", J::from("not_empty_or_changed"))]));
+            }
+        }
         drop(dest_locks);
         head.attempts = attempt + 1;
         head.state = if left_total == 0 { "undone".into() } else { "partly_undone".into() };
@@ -3053,7 +4073,7 @@ pub(crate) fn told_state(c: &OwnFolder, h: &Head) -> &'static str {
 
 fn head_j(c: &OwnFolder, h: &Head) -> J {
     let state = told_state(c, h);
-    let why = undo_why(&h.mode, &h.if_exists, &h.state);
+    let why = undo_why(&h.mode, &h.if_exists, &h.state, h.replaces);
     let can_undo = why.is_none() && h.counts.copied + h.counts.made > 0 && state != "running";
     obj! {
         "id": h.id.as_str(), "plan": h.plan.as_str(), "made": core::rfc3339(h.made / 1000), "state": state, "mode": h.mode.as_str(),
@@ -3076,7 +4096,7 @@ pub fn history(svc: &Services, id: Option<&str>, limit: usize) -> core::Outcome<
             let (evs, _) = read_journal(&c, id)?;
             let (rows, total) = match load_plan(svc, &h.plan) {
                 Ok((plan, laid, _)) => {
-                    let st = rebuild(laid.len(), &evs);
+                    let st = rebuild(laid.len(), &evs, plan.mode == "move");
                     let (v, t) = rows_j(&plan, &laid, &st, limit);
                     (J::Arr(v), t)
                 }
