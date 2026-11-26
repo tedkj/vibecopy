@@ -127,32 +127,44 @@ pub fn mac(key: &MacKey, data: &[u8]) -> Option<[u8; 32]> {
     (st >= 0).then_some(out)
 }
 
-/// A run's record: the plan it was started from (its file's SHA-256), its journal key, and when.
+/// A run's record: the plan it was started from (its file's SHA-256), its journal key, the state
+/// its last elevated command left it in (COPYE-N-2: an elevated command takes the run's state from
+/// here, never from its head file), and when it was made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunRecord {
     pub plan_sha: String,
     pub key: MacKey,
+    pub state: String,
     pub made: i64,
 }
+
+/// The states a run's record may hold (`cw::RUN_STATES` but `interrupted`, which only history says).
+const RECORD_STATES: &[&str] = &["running", "paused", "partial", "done", "discarded", "undone", "partly_undone"];
 
 impl RunRecord {
     pub fn text(&self) -> String {
         let key: String = self.key.iter().map(|b| format!("{b:02x}")).collect();
-        format!("{} {key} {}", self.plan_sha, self.made)
+        format!("{} {key} {} {}", self.plan_sha, self.state, self.made)
     }
 
     pub fn parse(t: &str) -> Option<RunRecord> {
         let mut w = t.split(' ');
-        let (sha, key, made) = (w.next()?, w.next()?, w.next()?.parse::<i64>().ok()?);
-        if w.next().is_some() || !is_hex64(sha) || !is_hex64(key) {
+        let (sha, key, state, made) = (w.next()?, w.next()?, w.next()?, w.next()?.parse::<i64>().ok()?);
+        if w.next().is_some() || !is_hex64(sha) || !is_hex64(key) || !RECORD_STATES.contains(&state) {
             return None;
         }
         let mut k = [0u8; 32];
         for (i, b) in k.iter_mut().enumerate() {
             *b = u8::from_str_radix(&key[i * 2..i * 2 + 2], 16).ok()?;
         }
-        Some(RunRecord { plan_sha: sha.to_string(), key: k, made })
+        Some(RunRecord { plan_sha: sha.to_string(), key: k, state: state.to_string(), made })
     }
+}
+
+/// Two tags compared in constant time (COPYE-N-3): every byte looked at whatever the first
+/// difference.
+pub fn same_tag(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Every elevated command's prune (a store that is not admin-only is left alone): a plan binding
@@ -312,8 +324,10 @@ fn trusted_installer() -> Vec<u8> {
 /// Rights that let a holder change a key or its values: set and create, link, delete, change its
 /// DACL or owner, and the generic write and all.
 const KEY_WRITE_BITS: u32 = 0x2 | 0x4 | 0x20 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000 | 0x4000_0000 | 0x1000_0000;
-/// Rights that let a holder read the values (the journal keys): query, and the generic read.
-const KEY_READ_BITS: u32 = 0x1 | 0x8000_0000;
+/// Rights that let a holder read the values (the journal keys): query, and the generic read,
+/// execute (KEY_EXECUTE is KEY_READ for a key) and all (COPYE-N-4; generic all and write are
+/// write rights too).
+const KEY_READ_BITS: u32 = 0x1 | 0x8000_0000 | 0x2000_0000 | 0x1000_0000;
 
 /// A security descriptor the store may trust: its owner is Administrators or SYSTEM, it has a DACL,
 /// and every allow ACE that grants any write or value-read right names Administrators, SYSTEM or

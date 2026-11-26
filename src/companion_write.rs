@@ -1548,7 +1548,8 @@ pub(crate) fn read_journal_keyed(c: &OwnFolder, id: &str, key: Option<&MacKey>, 
                     continue;
                 }
                 let want = line_tag(key, id, attempt, seq, json);
-                if want.is_none() || tag != want.as_deref().map(str::as_bytes) {
+                let tagged = matches!((tag, want.as_deref()), (Some(t), Some(w)) if cs::same_tag(t, w.as_bytes()));
+                if !tagged {
                     return Err(Failure::refused("This shell is elevated and a line of the run's journal was not written by its elevated commands (another program wrote it, or a command without administrator rights), so nothing was done.", "run_damaged"));
                 }
                 seq += 1;
@@ -3339,17 +3340,32 @@ fn plan_bound(svc: &Services, id: &str, sha: Option<&str>) -> Result<(), Failure
 
 /// An elevated apply, every check passed and nothing changed yet: the plan's binding used up (a
 /// plan is applied once), then the run's record written (the plan's hash, a fresh journal key, the
-/// time); its key tags every journal line the elevated commands write for the run.
-fn use_plan_binding(svc: &Services, plan_id: &str, sha: Option<&str>, run: &str) -> Result<MacKey, Failure> {
+/// time, its state `running`); its key tags every journal line the elevated commands write for the
+/// run.
+fn use_plan_binding(svc: &Services, plan_id: &str, sha: Option<&str>, run: &str) -> Result<RunRecord, Failure> {
     store_trusted(svc)?;
     let sha = sha.ok_or_else(unbound)?;
     if cs::bound_sha(svc.store.take(&cs::plan_record(plan_id))).as_deref() != Some(sha) {
         return Err(unbound());
     }
     let key = cs::new_key().ok_or_else(|| Failure::new("internal", comp::INTERNAL))?;
-    let rec = RunRecord { plan_sha: sha.to_string(), key, made: (svc.now_ms)() };
+    let rec = RunRecord { plan_sha: sha.to_string(), key, state: "running".into(), made: (svc.now_ms)() };
     svc.store.put(&cs::run_record(run), &rec.text()).map_err(|e| Failure::new("io", "This shell is elevated and the run's record could not be written to VibeCopy's administrators-only record, so nothing was copied.").with_detail(core::os_words(&std::io::Error::from_raw_os_error(e as i32))))?;
-    Ok(key)
+    Ok(rec)
+}
+
+/// The state an elevated command leaves a recorded run in, kept in its record (COPYE-N-2): an
+/// elevated resume, discard or undo goes by this state, never by the run's head file (which any
+/// program of the account can rewrite: a done or partly undone run flipped back to paused would
+/// otherwise be carried on).
+fn record_state(svc: &Services, run: &str, rec: &mut RunRecord, state: &str) -> Result<(), Failure> {
+    rec.state = state.to_string();
+    svc.store.put(&cs::run_record(run), &rec.text()).map_err(|e| Failure::new("io", "This shell is elevated and the run's state could not be written to VibeCopy's administrators-only record.").with_detail(core::os_words(&std::io::Error::from_raw_os_error(e as i32))))
+}
+
+/// The state an elevated command goes by: the record's (COPYE-N-2), or the head's unelevated.
+fn trusted_state<'a>(head: &'a Head, rec: Option<&'a RunRecord>) -> &'a str {
+    rec.map_or(head.state.as_str(), |r| r.state.as_str())
 }
 
 /// An elevated resume, discard or undo: the run's record an elevated apply wrote (`no_record`).
@@ -3488,13 +3504,12 @@ pub fn precheck_resume(svc: &Services, which: &str) -> Result<(String, String), 
     let id = if comp::is_plan_id(which) { run_of_plan(svc, which)? } else { which.to_string() };
     let c = copies(svc, false).map_err(|f| if f.code == "not_found" { Failure::new("not_found", "There is no such copy run (history lists them).").with_value(OsStr::new(which)) } else { f })?;
     let head = read_head(&c, &id)?;
-    if cs::bound_shell(svc.elevated) {
-        run_record_of(svc, &id)?;
-    }
+    same_plan_of(&head, which)?;
+    let rec = if cs::bound_shell(svc.elevated) { Some(run_record_of(svc, &id)?) } else { None };
     if live(&c, &id) {
         return Err(Failure::new("busy", "Another VibeCopy command is working on this run right now, so nothing was done.").with_state("running"));
     }
-    match head.state.as_str() {
+    match trusted_state(&head, rec.as_ref()) {
         "running" | "paused" | "partial" => Ok((id, head.plan)),
         "done" => Err(Failure::refused("That run is done: nothing is left to do.", "done")),
         s => Err(Failure::refused("That run was discarded or undone, so it is not resumed.", if s == "discarded" { "discarded" } else { "undone" })),
@@ -3671,7 +3686,8 @@ fn apply_inner(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, ho
         return Err(Failure::new("busy", "A run of that id exists already.").with_state("running"));
     }
     // Elevated: the plan's binding used up and the run recorded, before anything is written.
-    let key = if elevated { Some(use_plan_binding(svc, plan_id, sha.as_deref(), &id)?) } else { None };
+    let record = if elevated { Some(use_plan_binding(svc, plan_id, sha.as_deref(), &id)?) } else { None };
+    let key = record.as_ref().map(|r| r.key);
     // The run's head first (so a kill right after it leaves a run resume finds), then the plan's
     // mark, made no-replace, before the first change: a plan is applied once (COPYW-N-8).
     let mut head = Head {
@@ -3706,6 +3722,7 @@ fn apply_inner(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, ho
     let mut log = Log::keyed(&c, &id, 1, key)?;
     dev_pause("after_head");
     let mut prior = Prior::fresh();
+    prior.record = record;
     prior.dest_made = made_or_pause(svc, &c, &mut head, &mut log, &mut proven, &[])?;
     Ok(work(svc, &c, &mut head, &plan, laid, st, &proven, log, a, hooks, prior))
 }
@@ -3764,17 +3781,30 @@ pub(crate) struct Prior {
     sweep: bool,
     /// Destination folders this run has made (`make_dest`).
     dest_made: u64,
+    /// The run's admin-only record (an elevated command on a recorded run): the state it ends in
+    /// is written there before the head (`record_state`).
+    record: Option<RunRecord>,
 }
 
 impl Prior {
     fn fresh() -> Prior {
-        Prior { named: HashSet::new(), refused: 0, sweep: false, dest_made: 0 }
+        Prior { named: HashSet::new(), refused: 0, sweep: false, dest_made: 0, record: None }
     }
 
     fn of(evs: &[Ev], refused: u64) -> Prior {
         let named = evs.iter().filter_map(|e| if let Ev::Temp { name, .. } | Ev::Made { name, .. } | Ev::Gone { name, .. } = e { Some(name.clone()) } else { None }).collect();
-        Prior { named, refused, sweep: true, dest_made: 0 }
+        Prior { named, refused, sweep: true, dest_made: 0, record: None }
     }
+}
+
+/// COPYE-N-1: `resume <plan id>` finds its run through the plan's mark (a file of the user's own
+/// folder): the run's head must name that very plan, else the mark points elsewhere (`run_damaged`).
+/// (Elevated, the run's record then binds that plan's bytes: `same_plan_bytes`.)
+fn same_plan_of(head: &Head, which: &str) -> Result<(), Failure> {
+    if comp::is_plan_id(which) && head.plan != which {
+        return Err(Failure::refused("The plan's mark names a run of another plan (one of them was edited), so nothing was done.", "run_damaged"));
+    }
+    Ok(())
 }
 
 /// `resume <run id or plan id>`: the run's leftovers removed, its rows not done yet done now
@@ -3798,11 +3828,14 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     let c = copies(svc, false).map_err(|f| if f.code == "not_found" { Failure::new("not_found", "There is no such copy run (history lists them).").with_value(OsStr::new(which)) } else { f })?;
     let run_lock = take_run_lock(&c, &id)?;
     let mut head = read_head(&c, &id)?;
-    // The elevated-shell rule: an elevated resume carries on only a run an elevated apply recorded.
-    let rec = if cs::bound_shell(svc.elevated) { Some(run_record_of(svc, &id)?) } else { None };
-    match head.state.as_str() {
+    same_plan_of(&head, which)?;
+    // The elevated-shell rule: an elevated resume carries on only a run an elevated apply recorded,
+    // in the state its record keeps (COPYE-N-2), never the head's word.
+    let mut rec = if cs::bound_shell(svc.elevated) { Some(run_record_of(svc, &id)?) } else { None };
+    let state = trusted_state(&head, rec.as_ref()).to_string();
+    match state.as_str() {
         "done" => return Err(Failure::refused("That run is done: nothing is left to do.", "done")),
-        "discarded" | "undone" | "partly_undone" => return Err(Failure::refused("That run was discarded or undone, so it is not resumed.", if head.state == "discarded" { "discarded" } else { "undone" })),
+        "discarded" | "undone" | "partly_undone" => return Err(Failure::refused("That run was discarded or undone, so it is not resumed.", if state == "discarded" { "discarded" } else { "undone" })),
         "partial" if !a.retry => return Err(Failure::refused("That run ended with rows not done and nothing left to do; --retry-failed tries those again.", "partial")),
         _ => {}
     }
@@ -3827,8 +3860,12 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     head.owner = Some(me());
     head.updated = (svc.now_ms)();
     head.verify = head.verify || a.verify;
+    if let Some(r) = rec.as_mut() {
+        record_state(svc, &id, r, "running")?;
+    }
     write_head(&c, &head)?;
-    let mut log = Log::keyed(&c, &id, head.attempts, rec.map(|r| r.key))?;
+    let mut log = Log::keyed(&c, &id, head.attempts, rec.as_ref().map(|r| r.key))?;
+    prior.record = rec;
     dev_pause("after_resume_head");
     let chain = dest_chain(plan.dest_make.len(), &evs);
     prior.dest_made = made_or_pause(svc, &c, &mut head, &mut log, &mut proven, &chain)?;
@@ -3843,6 +3880,7 @@ fn work(svc: &Services, c: &OwnFolder, head: &mut Head, plan: &PlanFile, laid: V
     let bytes_total = still_to_write(plan, &laid, &st) + bytes_done;
     let rows_done = st.iter().filter(|s| finished(s)).count() as u64;
     let dest_made = prior.dest_made;
+    let mut record = prior.record;
     let mut w = Work {
         svc,
         no_rename: HashSet::new(),
@@ -3879,7 +3917,12 @@ fn work(svc: &Services, c: &OwnFolder, head: &mut Head, plan: &PlanFile, laid: V
     } else {
         "done".into()
     };
-    let saved = write_head(c, head);
+    // Elevated: the state the run ends in goes into its admin-only record first (COPYE-N-2).
+    let recorded = match record.as_mut() {
+        Some(r) => record_state(svc, &head.id, r, &head.state),
+        None => Ok(()),
+    };
+    let saved = recorded.and(write_head(c, head));
     let (result, mut error) = result_doc(head, plan, &w.laid, &w.st, a.limit, w.halted, (w.cleaned, w.cleaned_left, w.unlisted), dest_made);
     if let Some(Fatal(f)) = fatal {
         error = Some(Failure { code: if c2.done > 0 { "partial" } else { f.code }, ..f });
@@ -3949,6 +3992,8 @@ struct Opened {
     chain: Vec<DestLevel>,
     /// The run's journal key (an elevated command on a run an elevated apply recorded).
     key: Option<MacKey>,
+    /// That run's admin-only record: its state is the one an elevated discard or undo goes by.
+    rec: Option<RunRecord>,
 }
 
 /// The run read for discard or undo: its lock taken, head, plan (to know the rows), journal, and
@@ -3967,7 +4012,7 @@ fn open_run(svc: &Services, id: &str) -> Result<Opened, Failure> {
     }
     same_run(&head, &plan)?;
     let (evs, refused) = read_journal_keyed(&c, id, rec.as_ref().map(|r| &r.key), &*svc.after_read)?;
-    let key = rec.map(|r| r.key);
+    let key = rec.as_ref().map(|r| r.key);
     let st = rebuild(laid.len(), &evs, plan.mode == "move");
     let prior = Prior::of(&evs, refused);
     let chain = dest_chain(plan.dest_make.len(), &evs);
@@ -3976,7 +4021,7 @@ fn open_run(svc: &Services, id: &str) -> Result<Opened, Failure> {
     } else {
         match chain.last().and_then(|l| l.id.clone()) {
             Some(rec) => rec.as_deref().and_then(parse_id),
-            None => return Ok(Opened { c, _lock: lock, head, plan, laid, st, proven: None, prior, chain, key }),
+            None => return Ok(Opened { c, _lock: lock, head, plan, laid, st, proven: None, prior, chain, key, rec }),
         }
     };
     // The destination alone, judged and reached again by identity.
@@ -3993,7 +4038,7 @@ fn open_run(svc: &Services, id: &str) -> Result<Opened, Failure> {
     }
     drop(r);
     let proven = Proven { dest: Root { checked: dest, id: want, what: What::Folder, gone: false }, sources: Vec::new(), make: None };
-    Ok(Opened { c, _lock: lock, head, plan, laid, st, proven: Some(proven), prior, chain, key })
+    Ok(Opened { c, _lock: lock, head, plan, laid, st, proven: Some(proven), prior, chain, key, rec })
 }
 
 /// `discard <run id>`: a paused, interrupted or partial run ended for good: its temporary files
@@ -4002,10 +4047,12 @@ pub fn discard(svc: &Services, id: &str) -> core::Outcome<J> {
     let r = (|| -> Result<J, Failure> {
         let o = open_run(svc, id)?;
         let (c, mut head, plan) = (o.c, o.head, o.plan);
-        match head.state.as_str() {
+        // Elevated: the state its record keeps (COPYE-N-2).
+        let state = trusted_state(&head, o.rec.as_ref()).to_string();
+        match state.as_str() {
             "running" | "paused" | "partial" => {}
             "done" => return Err(Failure::refused("That run is done: there is nothing to discard (undo takes a copy run back).", "done")),
-            _ => return Err(Failure::refused("That run was discarded or undone already.", if head.state == "discarded" { "discarded" } else { "undone" })),
+            _ => return Err(Failure::refused("That run was discarded or undone already.", if state == "discarded" { "discarded" } else { "undone" })),
         }
         let attempt = head.attempts + 1;
         // A destination never made whole: no row wrote there, so no temporary file can be there.
@@ -4075,8 +4122,11 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
     let r = (|| -> Result<(J, Option<Failure>), Failure> {
         let o = open_run(svc, id)?;
         let (c, mut head, plan, chain) = (o.c, o.head, o.plan, o.chain);
-        // Every rule from the PLAN (re-loaded, digest-checked, the head compared with it).
-        if let Some(why) = undo_why(&plan.mode, &plan.if_exists, &head.state, plan_replaces(&plan)) {
+        let mut rec = o.rec;
+        // Every rule from the PLAN (re-loaded, digest-checked, the head compared with it); elevated,
+        // the state from the run's record (COPYE-N-2).
+        let state = trusted_state(&head, rec.as_ref()).to_string();
+        if let Some(why) = undo_why(&plan.mode, &plan.if_exists, &state, plan_replaces(&plan)) {
             let msg = match why {
                 "move_run" => "That run moved files: the way back is a move (plan it), so nothing was undone.",
                 "overwrite_rule" => "That run's plan could replace files (its rule, or a file's own overwrite answer), and a replaced file is gone, so the command line does not undo it.",
@@ -4205,6 +4255,8 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
         write_head(&c, &head)?;
         if head.state == "undone" {
             forget_run(svc, &head.id);
+        } else if let Some(r) = rec.as_mut() {
+            record_state(svc, &head.id, r, "partly_undone")?;
         }
         let summary = format!("Run {}: {} files and {} folders it made were removed{}.", head.id, removed, folders_removed, if left_total > 0 { format!("; {left_total} left as they are (left_alone says why)") } else { String::new() });
         let j = J::result(
