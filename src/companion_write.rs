@@ -74,6 +74,18 @@
 //! journal says this run made (files and folders, each with the identity it was made with), never a
 //! file that was there before, never a file changed since; it is refused for moves and for plans
 //! whose rule replaces.
+//!
+//! IN A SHELL ALREADY ELEVATED (or one that cannot tell) the plan and the run's files are not
+//! enough: any unelevated program of the account can write them, and an elevated token writes into
+//! Windows, Program Files and every other admin-only folder. So an elevated apply takes only a plan
+//! an elevated `plan` bound (its exact bytes' SHA-256 in the administrators-only record,
+//! `companion_store`), checked on the very bytes it read and acts on, used up before the first
+//! change (`plan_unbound` otherwise: a plan made without admin rights never runs with them); it
+//! records the run there (the plan's hash and a key), and every journal line an elevated command
+//! writes for that run carries the key's HMAC. An elevated resume, discard or undo needs that
+//! record (`no_record`), the plan hashing to it and every whole journal line tagged (`run_damaged`):
+//! the journal is read once, verified and used from the same buffer. Unelevated, nothing of this
+//! is asked and the store is never touched.
 
 // Core's `Failure` is the error of every step here, handed straight on to the document (core's
 // own shape, some 180 bytes): boxing it per call would only move the copy.
@@ -82,6 +94,7 @@
 use crate::cli_core::{self as core, Failure, J};
 use crate::cli_guard::{self as guard, Checked, OwnFolder, Protected, Refusal};
 use crate::companion::{self as comp, Judge, PlanFile, Refused, Services, TypedPlaces, What};
+use crate::companion_store::{self as cs, MacKey, RunRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -1491,22 +1504,56 @@ fn line_ok(run: &str, e: &Ev) -> bool {
 /// (`line_ok`: a name that is not this run's temporary name, an identity not in its form); a torn
 /// last line (a kill mid-write) is left out; more than JOURNAL_CAP bytes in all is `damaged`.
 pub(crate) fn read_journal(c: &OwnFolder, id: &str) -> Result<(Vec<Ev>, u64), Failure> {
+    read_journal_keyed(c, id, None, &|_| {})
+}
+
+/// A journal line's tag (the elevated-shell rule): HMAC-SHA256 under the run's key over the run id,
+/// the attempt, the line's place in its attempt's file and the line itself, 64 hex.
+fn line_tag(key: &MacKey, run: &str, attempt: u32, seq: u64, json: &[u8]) -> Option<String> {
+    let mut data = format!("{run}\n{attempt}\n{seq}\n").into_bytes();
+    data.extend_from_slice(json);
+    cs::mac(key, &data).map(|t| crate::verify::hex(&t))
+}
+
+/// `read_journal`, and with `key` (a run an elevated apply recorded, read in an elevated shell) every
+/// whole line must carry its tag (`line_tag`) or nothing is done (`run_damaged`); a torn last line
+/// (a kill mid-write) is left out unread. Without a key a line's tag is set aside unread. Each file
+/// is read once and its lines verified and parsed from that one buffer (`after` hears each read).
+pub(crate) fn read_journal_keyed(c: &OwnFolder, id: &str, key: Option<&MacKey>, after: &dyn Fn(&str)) -> Result<(Vec<Ev>, u64), Failure> {
     let mut out = Vec::new();
     let mut refused = 0u64;
     let mut total = 0u64;
-    for (_, name) in journal_names(c, id)? {
+    for (attempt, name) in journal_names(c, id)? {
         let left = JOURNAL_CAP.saturating_sub(total);
         let bytes = guard::read_capped_at(c.held(), &name, left).map_err(|e| match e {
             guard::ReadRefusal::Io(e) => Failure::new("io", "The run's journal could not be read.").with_detail(core::os_words(&e)),
             guard::ReadRefusal::TooBig => Failure::new("io", "The run's journal is larger than VibeCopy reads.").with_state("damaged"),
             other => Failure::refused("The run's journal is not a regular file VibeCopy made.", other.word()),
         })?;
+        after("journal");
         total += bytes.len() as u64;
-        for line in bytes.split(|&b| b == b'\n') {
+        let pieces: Vec<&[u8]> = bytes.split(|&b| b == b'\n').collect();
+        let mut seq = 0u64;
+        for (k, line) in pieces.iter().enumerate() {
             if line.is_empty() {
                 continue;
             }
-            match serde_json::from_slice::<Ev>(line) {
+            let (json, tag) = match line.iter().rposition(|&b| b == b'\t') {
+                Some(p) => (&line[..p], Some(&line[p + 1..])),
+                None => (&line[..], None),
+            };
+            if let Some(key) = key {
+                // The last piece has no line end after it: a line a kill cut short, never acted on.
+                if k + 1 == pieces.len() {
+                    continue;
+                }
+                let want = line_tag(key, id, attempt, seq, json);
+                if want.is_none() || tag != want.as_deref().map(str::as_bytes) {
+                    return Err(Failure::refused("This shell is elevated and a line of the run's journal was not written by its elevated commands (another program wrote it, or a command without administrator rights), so nothing was done.", "run_damaged"));
+                }
+                seq += 1;
+            }
+            match serde_json::from_slice::<Ev>(json) {
                 Ok(e) if line_ok(id, &e) => out.push(e),
                 Ok(_) => refused += 1,
                 Err(_) => {}
@@ -1516,16 +1563,24 @@ pub(crate) fn read_journal(c: &OwnFolder, id: &str) -> Result<(Vec<Ev>, u64), Fa
     Ok((out, refused))
 }
 
-/// One attempt's journal: made new in the copies folder by its handle, appended line by line.
+/// One attempt's journal: made new in the copies folder by its handle, appended line by line; for
+/// a run an elevated apply recorded, each line tagged with the run's key (`line_tag`).
 struct Log {
     file: std::fs::File,
+    /// The run's key, its id, the attempt and the next line's place.
+    mac: Option<(MacKey, String, u32, u64)>,
 }
 
 impl Log {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn create(c: &OwnFolder, id: &str, attempt: u32) -> Result<Log, Failure> {
+        Log::keyed(c, id, attempt, None)
+    }
+
+    fn keyed(c: &OwnFolder, id: &str, attempt: u32, key: Option<MacKey>) -> Result<Log, Failure> {
         let name = format!("{id}.log{attempt}");
         let file = guard::create_shared_at(c.held(), OsStr::new(&name), guard::Share { read: true, ..guard::Share::default() }).map_err(|e| Failure::new("io", "The run's journal could not be made, so nothing was changed.").with_detail(at_words(&e)))?;
-        Ok(Log { file })
+        Ok(Log { file, mac: key.map(|k| (k, id.to_string(), attempt, 0)) })
     }
 
     /// One line, written whole before the call returns (a killed process loses nothing written);
@@ -1533,6 +1588,12 @@ impl Log {
     /// about to be made) is also flushed to the drive first (COPYW-N-10).
     fn put(&mut self, e: &Ev) -> std::io::Result<()> {
         let mut line = serde_json::to_vec(e).map_err(std::io::Error::other)?;
+        if let Some((key, run, attempt, seq)) = &mut self.mac {
+            let tag = line_tag(key, run, *attempt, *seq, &line).ok_or_else(|| std::io::Error::other("the journal line's tag could not be made"))?;
+            line.push(b'\t');
+            line.extend_from_slice(tag.as_bytes());
+            *seq += 1;
+        }
         line.push(b'\n');
         self.file.write_all(&line)?;
         if matches!(e, Ev::Temp { .. } | Ev::Mkdir { .. } | Ev::RenameStart { .. } | Ev::DestMkdir { .. }) {
@@ -3212,6 +3273,13 @@ pub struct Want {
 /// The plan of this id read from the plans folder held as itself: format 3, this app, at most 30
 /// days old; its rows laid out.
 fn load_plan(svc: &Services, id: &str) -> Result<(PlanFile, Vec<Laid>, OwnFolder), Failure> {
+    load_plan_hashed(svc, id).map(|(plan, laid, p, _)| (plan, laid, p))
+}
+
+/// `load_plan`, and in a shell that is elevated (or cannot tell) the SHA-256 of the very bytes read,
+/// parsed and handed on (the plan file is read once; `after_read` hears it): what the
+/// administrators-only record is compared with (`plan_bound`, `use_plan_binding`, `run_record_of`).
+fn load_plan_hashed(svc: &Services, id: &str) -> Result<(PlanFile, Vec<Laid>, OwnFolder, Option<String>), Failure> {
     let p = plans(svc).map_err(|f| if f.code == "not_found" { Failure::new("not_found", "There is no such plan (plan saves them; they are kept 30 days).").with_value(OsStr::new(id)) } else { f })?;
     let bytes = p.read_capped(&format!("{id}.json"), PLAN_CAP).map_err(|e| match e {
         guard::ReadRefusal::Missing => Failure::new("not_found", "There is no such plan (plan saves them; they are kept 30 days).").with_value(OsStr::new(id)),
@@ -3219,6 +3287,8 @@ fn load_plan(svc: &Services, id: &str) -> Result<(PlanFile, Vec<Laid>, OwnFolder
         guard::ReadRefusal::Io(e) => Failure::new("io", "The plan file could not be read.").with_detail(core::os_words(&e)),
         other => Failure::refused("The plan file is not a regular file VibeCopy made, so it was not read.", other.word()),
     })?;
+    (svc.after_read)("plan");
+    let sha = if cs::bound_shell(svc.elevated) { cs::sha_hex(&bytes) } else { None };
     let plan: PlanFile = serde_json::from_slice(&bytes).map_err(|e| Failure::new("io", "The plan file is damaged.").with_state("damaged").with_detail(e.to_string()))?;
     if plan.app != comp::APP_NAME || plan.id != id || !matches!(plan.mode.as_str(), "copy" | "move") || plan.sources.len() != plan.source_ids.len() || plan.sources.is_empty() {
         return Err(Failure::new("io", "The plan file is damaged.").with_state("damaged"));
@@ -3236,7 +3306,72 @@ fn load_plan(svc: &Services, id: &str) -> Result<(PlanFile, Vec<Laid>, OwnFolder
         Some(_) => {}
     }
     let laid = lay_out(&plan).map_err(|why| Failure::new("io", "The plan file is damaged.").with_state("damaged").with_detail(why))?;
-    Ok((plan, laid, p))
+    Ok((plan, laid, p, sha))
+}
+
+// ---------- the elevated-shell rule: binding and proving with the administrators-only record ----------
+
+/// The administrators-only record may be used (`store_untrusted` otherwise).
+fn store_trusted(svc: &Services) -> Result<(), Failure> {
+    svc.store.trusted().map_err(|w| Failure::refused("This shell is elevated and VibeCopy's administrators-only record is not admin-only (its owner, or who may read or write it), so nothing was done.", w))
+}
+
+/// An elevated `plan`'s binding, written before its file is saved: the SHA-256 of the exact bytes
+/// about to be saved (hashed here, in memory) and the time, as `plan-<id>`.
+pub(crate) fn bind_plan(svc: &Services, id: &str, body: &[u8], made: i64) -> Result<(), Failure> {
+    store_trusted(svc).map_err(|f| Failure { message: "This shell is elevated and VibeCopy's administrators-only record is not admin-only (its owner, or who may read or write it), so the plan was not saved.".into(), ..f })?;
+    let sha = cs::sha_hex(body).ok_or_else(|| Failure::new("internal", comp::INTERNAL))?;
+    svc.store.put(&cs::plan_record(id), &cs::plan_binding(&sha, made)).map_err(|e| Failure::new("io", "This shell is elevated and the plan's binding could not be written to VibeCopy's administrators-only record, so the plan was not saved.").with_detail(core::os_words(&std::io::Error::from_raw_os_error(e as i32))))
+}
+
+fn unbound() -> Failure {
+    Failure::refused("This shell is elevated and that plan is not one an elevated plan bound (it was made without administrator rights, or its file changed since), so nothing was done: make the plan again from this elevated shell.", cs::PLAN_UNBOUND)
+}
+
+/// An elevated apply's first look: the plan's binding names the very bytes read (`plan_unbound`).
+fn plan_bound(svc: &Services, id: &str, sha: Option<&str>) -> Result<(), Failure> {
+    store_trusted(svc)?;
+    match (cs::bound_sha(svc.store.get(&cs::plan_record(id))), sha) {
+        (Some(b), Some(s)) if b == s => Ok(()),
+        _ => Err(unbound()),
+    }
+}
+
+/// An elevated apply, every check passed and nothing changed yet: the plan's binding used up (a
+/// plan is applied once), then the run's record written (the plan's hash, a fresh journal key, the
+/// time); its key tags every journal line the elevated commands write for the run.
+fn use_plan_binding(svc: &Services, plan_id: &str, sha: Option<&str>, run: &str) -> Result<MacKey, Failure> {
+    store_trusted(svc)?;
+    let sha = sha.ok_or_else(unbound)?;
+    if cs::bound_sha(svc.store.take(&cs::plan_record(plan_id))).as_deref() != Some(sha) {
+        return Err(unbound());
+    }
+    let key = cs::new_key().ok_or_else(|| Failure::new("internal", comp::INTERNAL))?;
+    let rec = RunRecord { plan_sha: sha.to_string(), key, made: (svc.now_ms)() };
+    svc.store.put(&cs::run_record(run), &rec.text()).map_err(|e| Failure::new("io", "This shell is elevated and the run's record could not be written to VibeCopy's administrators-only record, so nothing was copied.").with_detail(core::os_words(&std::io::Error::from_raw_os_error(e as i32))))?;
+    Ok(key)
+}
+
+/// An elevated resume, discard or undo: the run's record an elevated apply wrote (`no_record`).
+fn run_record_of(svc: &Services, run: &str) -> Result<RunRecord, Failure> {
+    store_trusted(svc)?;
+    svc.store.get(&cs::run_record(run)).and_then(|t| RunRecord::parse(&t)).ok_or_else(|| Failure::refused("This shell is elevated and that run has no record an elevated apply left (it was started without administrator rights, or its record is gone), so nothing was done: carry it on from a shell without administrator rights.", cs::NO_RECORD))
+}
+
+/// The run's plan, read for an elevated resume, discard or undo, is the one its record names.
+fn same_plan_bytes(rec: &RunRecord, sha: Option<&str>) -> Result<(), Failure> {
+    if sha == Some(rec.plan_sha.as_str()) {
+        Ok(())
+    } else {
+        Err(Failure::refused("This shell is elevated and the run's plan file is not the one its elevated apply started from, so nothing was done.", cs::PLAN_UNBOUND))
+    }
+}
+
+/// The run's record dropped once the run is discarded or undone (an elevated command did it).
+fn forget_run(svc: &Services, run: &str) {
+    if cs::bound_shell(svc.elevated) && svc.store.trusted().is_ok() {
+        let _ = svc.store.take(&cs::run_record(run));
+    }
 }
 
 /// The plan's mode decides (the plan binds it, in its digest; the owner's direction 2026-11-25:
@@ -3335,7 +3470,10 @@ fn appliable(svc: &Services, plan: &PlanFile, own: &[PathBuf]) -> Result<(), Fai
 /// `start apply`'s look before a copy starts (the copy proves everything again): the plan read,
 /// appliable, not applied already.
 pub fn precheck_apply(svc: &Services, plan_id: &str, mv: bool) -> Result<(), Failure> {
-    let (plan, _, p) = load_plan(svc, plan_id)?;
+    let (plan, _, p, sha) = load_plan_hashed(svc, plan_id)?;
+    if cs::bound_shell(svc.elevated) {
+        plan_bound(svc, plan_id, sha.as_deref())?;
+    }
     same_mode(&plan, &Want { verify: false, limit: 0, retry: false, mv })?;
     appliable(svc, &plan, &comp::own_long(svc))?;
     if p.read_capped(&format!("{plan_id}.applied"), 4096).is_ok() {
@@ -3350,6 +3488,9 @@ pub fn precheck_resume(svc: &Services, which: &str) -> Result<(String, String), 
     let id = if comp::is_plan_id(which) { run_of_plan(svc, which)? } else { which.to_string() };
     let c = copies(svc, false).map_err(|f| if f.code == "not_found" { Failure::new("not_found", "There is no such copy run (history lists them).").with_value(OsStr::new(which)) } else { f })?;
     let head = read_head(&c, &id)?;
+    if cs::bound_shell(svc.elevated) {
+        run_record_of(svc, &id)?;
+    }
     if live(&c, &id) {
         return Err(Failure::new("busy", "Another VibeCopy command is working on this run right now, so nothing was done.").with_state("running"));
     }
@@ -3494,7 +3635,13 @@ pub fn apply(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, hook
 }
 
 fn apply_inner(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, hooks: Hooks) -> Result<core::Outcome<J>, Failure> {
-    let (plan, laid, plans_folder) = load_plan(svc, plan_id)?;
+    let (plan, laid, plans_folder, sha) = load_plan_hashed(svc, plan_id)?;
+    // The elevated-shell rule: an elevated apply takes only a plan an elevated plan bound, by the
+    // very bytes just read (the parsed plan below comes from them; the file is not read again).
+    let elevated = cs::bound_shell(svc.elevated);
+    if elevated {
+        plan_bound(svc, plan_id, sha.as_deref())?;
+    }
     same_mode(&plan, a)?;
     appliable(svc, &plan, &comp::own_long(svc))?;
     let mut proven = prove(svc, &plan, &[])?;
@@ -3523,6 +3670,8 @@ fn apply_inner(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, ho
     if c.read_capped(&format!("{id}.json"), HEAD_CAP).is_ok() {
         return Err(Failure::new("busy", "A run of that id exists already.").with_state("running"));
     }
+    // Elevated: the plan's binding used up and the run recorded, before anything is written.
+    let key = if elevated { Some(use_plan_binding(svc, plan_id, sha.as_deref(), &id)?) } else { None };
     // The run's head first (so a kill right after it leaves a run resume finds), then the plan's
     // mark, made no-replace, before the first change: a plan is applied once (COPYW-N-8).
     let mut head = Head {
@@ -3548,12 +3697,13 @@ fn apply_inner(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, ho
     write_head(&c, &head).map_err(|f| Failure { message: "The run's record could not be written, so nothing was copied.".into(), ..f })?;
     dev_pause("after_head_record");
     if let Err(f) = claim_plan(&plans_folder, &plan, &id) {
-        // Not this run's plan to apply: its head goes again (it changed nothing).
+        // Not this run's plan to apply: its head goes again (it changed nothing), its record too.
         let _ = guard::delete_at(c.held(), OsStr::new(&format!("{id}.json")));
+        forget_run(svc, &id);
         return Err(f);
     }
     dev_pause("after_mark");
-    let mut log = Log::create(&c, &id, 1)?;
+    let mut log = Log::keyed(&c, &id, 1, key)?;
     dev_pause("after_head");
     let mut prior = Prior::fresh();
     prior.dest_made = made_or_pause(svc, &c, &mut head, &mut log, &mut proven, &[])?;
@@ -3648,18 +3798,23 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     let c = copies(svc, false).map_err(|f| if f.code == "not_found" { Failure::new("not_found", "There is no such copy run (history lists them).").with_value(OsStr::new(which)) } else { f })?;
     let run_lock = take_run_lock(&c, &id)?;
     let mut head = read_head(&c, &id)?;
+    // The elevated-shell rule: an elevated resume carries on only a run an elevated apply recorded.
+    let rec = if cs::bound_shell(svc.elevated) { Some(run_record_of(svc, &id)?) } else { None };
     match head.state.as_str() {
         "done" => return Err(Failure::refused("That run is done: nothing is left to do.", "done")),
         "discarded" | "undone" | "partly_undone" => return Err(Failure::refused("That run was discarded or undone, so it is not resumed.", if head.state == "discarded" { "discarded" } else { "undone" })),
         "partial" if !a.retry => return Err(Failure::refused("That run ended with rows not done and nothing left to do; --retry-failed tries those again.", "partial")),
         _ => {}
     }
-    let (plan, laid, plans_folder) = load_plan(svc, &head.plan).map_err(|f| if f.code == "not_found" || f.state == Some("expired") { Failure::refused("The run's plan is gone or older than 30 days, so the run cannot be resumed (discard ends it).", "plan_gone") } else { f })?;
+    let (plan, laid, plans_folder, sha) = load_plan_hashed(svc, &head.plan).map_err(|f| if f.code == "not_found" || f.state == Some("expired") { Failure::refused("The run's plan is gone or older than 30 days, so the run cannot be resumed (discard ends it).", "plan_gone") } else { f })?;
+    if let Some(r) = &rec {
+        same_plan_bytes(r, sha.as_deref())?;
+    }
     same_run(&head, &plan)?;
     same_mode(&plan, a)?;
     appliable(svc, &plan, &comp::own_long(svc))?;
     // The journal first: a source this run's move renamed or emptied away is not missed.
-    let (evs, refused) = read_journal(&c, &id)?;
+    let (evs, refused) = read_journal_keyed(&c, &id, rec.as_ref().map(|r| &r.key), &*svc.after_read)?;
     let st = rebuild(laid.len(), &evs, plan.mode == "move");
     let mut proven = prove(svc, &plan, &gone_sources(&plan, &st))?;
     let dest_locks = take_dest_locks(&c, &dest_keys(&plan))?;
@@ -3673,7 +3828,7 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     head.updated = (svc.now_ms)();
     head.verify = head.verify || a.verify;
     write_head(&c, &head)?;
-    let mut log = Log::create(&c, &id, head.attempts)?;
+    let mut log = Log::keyed(&c, &id, head.attempts, rec.map(|r| r.key))?;
     dev_pause("after_resume_head");
     let chain = dest_chain(plan.dest_make.len(), &evs);
     prior.dest_made = made_or_pause(svc, &c, &mut head, &mut log, &mut proven, &chain)?;
@@ -3743,8 +3898,8 @@ fn work(svc: &Services, c: &OwnFolder, head: &mut Head, plan: &PlanFile, laid: V
 type Cleaned = (Vec<Laid>, Vec<RowState>, (u64, u64, u64));
 
 #[allow(clippy::too_many_arguments)]
-fn clean_only(svc: &Services, c: &OwnFolder, head: &Head, plan: &PlanFile, laid: Vec<Laid>, st: Vec<RowState>, proven: &Proven, attempt: u32, prior: Prior) -> Result<Cleaned, Failure> {
-    let log = Log::create(c, &head.id, attempt)?;
+fn clean_only(svc: &Services, c: &OwnFolder, head: &Head, plan: &PlanFile, laid: Vec<Laid>, st: Vec<RowState>, proven: &Proven, attempt: u32, prior: Prior, key: Option<MacKey>) -> Result<Cleaned, Failure> {
+    let log = Log::keyed(c, &head.id, attempt, key)?;
     let halt = || None;
     let mut sink = |_: &Progress| {};
     let mut w = Work {
@@ -3792,6 +3947,8 @@ struct Opened {
     proven: Option<Proven>,
     prior: Prior,
     chain: Vec<DestLevel>,
+    /// The run's journal key (an elevated command on a run an elevated apply recorded).
+    key: Option<MacKey>,
 }
 
 /// The run read for discard or undo: its lock taken, head, plan (to know the rows), journal, and
@@ -3801,9 +3958,16 @@ fn open_run(svc: &Services, id: &str) -> Result<Opened, Failure> {
     let c = copies(svc, false).map_err(|f| if f.code == "not_found" { Failure::new("not_found", "There is no such copy run (history lists them).").with_value(OsStr::new(id)) } else { f })?;
     let lock = take_run_lock(&c, id)?;
     let head = read_head(&c, id)?;
-    let (plan, laid, _p) = load_plan(svc, &head.plan).map_err(|f| if f.code == "not_found" || f.state == Some("expired") { Failure::refused("The run's plan is gone or older than 30 days, so what the run made can no longer be told row by row.", "plan_gone") } else { f })?;
+    // The elevated-shell rule: an elevated discard or undo only of a run an elevated apply
+    // recorded, its plan the very file the record names, its journal every line tagged.
+    let rec = if cs::bound_shell(svc.elevated) { Some(run_record_of(svc, id)?) } else { None };
+    let (plan, laid, _p, sha) = load_plan_hashed(svc, &head.plan).map_err(|f| if f.code == "not_found" || f.state == Some("expired") { Failure::refused("The run's plan is gone or older than 30 days, so what the run made can no longer be told row by row.", "plan_gone") } else { f })?;
+    if let Some(r) = &rec {
+        same_plan_bytes(r, sha.as_deref())?;
+    }
     same_run(&head, &plan)?;
-    let (evs, refused) = read_journal(&c, id)?;
+    let (evs, refused) = read_journal_keyed(&c, id, rec.as_ref().map(|r| &r.key), &*svc.after_read)?;
+    let key = rec.map(|r| r.key);
     let st = rebuild(laid.len(), &evs, plan.mode == "move");
     let prior = Prior::of(&evs, refused);
     let chain = dest_chain(plan.dest_make.len(), &evs);
@@ -3812,7 +3976,7 @@ fn open_run(svc: &Services, id: &str) -> Result<Opened, Failure> {
     } else {
         match chain.last().and_then(|l| l.id.clone()) {
             Some(rec) => rec.as_deref().and_then(parse_id),
-            None => return Ok(Opened { c, _lock: lock, head, plan, laid, st, proven: None, prior, chain }),
+            None => return Ok(Opened { c, _lock: lock, head, plan, laid, st, proven: None, prior, chain, key }),
         }
     };
     // The destination alone, judged and reached again by identity.
@@ -3829,7 +3993,7 @@ fn open_run(svc: &Services, id: &str) -> Result<Opened, Failure> {
     }
     drop(r);
     let proven = Proven { dest: Root { checked: dest, id: want, what: What::Folder, gone: false }, sources: Vec::new(), make: None };
-    Ok(Opened { c, _lock: lock, head, plan, laid, st, proven: Some(proven), prior, chain })
+    Ok(Opened { c, _lock: lock, head, plan, laid, st, proven: Some(proven), prior, chain, key })
 }
 
 /// `discard <run id>`: a paused, interrupted or partial run ended for good: its temporary files
@@ -3846,7 +4010,7 @@ pub fn discard(svc: &Services, id: &str) -> core::Outcome<J> {
         let attempt = head.attempts + 1;
         // A destination never made whole: no row wrote there, so no temporary file can be there.
         let (laid, st, cleaned) = match &o.proven {
-            Some(p) => clean_only(svc, &c, &head, &plan, o.laid, o.st, p, attempt, o.prior)?,
+            Some(p) => clean_only(svc, &c, &head, &plan, o.laid, o.st, p, attempt, o.prior, o.key)?,
             None => (o.laid, o.st, (0, o.prior.refused, 0)),
         };
         head.attempts = attempt;
@@ -3855,6 +4019,7 @@ pub fn discard(svc: &Services, id: &str) -> core::Outcome<J> {
         head.counts = counts(&plan, &laid, &st);
         head.updated = (svc.now_ms)();
         write_head(&c, &head)?;
+        forget_run(svc, &head.id);
         let summary = format!("Run {} is discarded: {} temporary files removed{}; what it copied stays.", head.id, cleaned.0, if cleaned.1 > 0 { format!(", {} left (not provably its own)", cleaned.1) } else { String::new() });
         Ok(J::result(summary, vec![("run", J::from(head.id.as_str())), ("state", J::from("discarded")), ("temps_removed", J::from(cleaned.0)), ("temps_left", J::from(cleaned.1)), ("temps_unlisted", J::from(cleaned.2)), ("counts", counts_j(&head.counts))]))
     })();
@@ -3923,11 +4088,11 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
         let attempt = head.attempts + 1;
         // A destination never made whole: no row wrote there; only its folders made go.
         let (laid, mut st, cleaned) = match &o.proven {
-            Some(p) => clean_only(svc, &c, &head, &plan, o.laid, o.st, p, attempt + 1, o.prior)?,
+            Some(p) => clean_only(svc, &c, &head, &plan, o.laid, o.st, p, attempt + 1, o.prior, o.key)?,
             None => (o.laid, o.st, (0, o.prior.refused, 0)),
         };
         let proven = o.proven;
-        let mut log = Log::create(&c, &head.id, attempt)?;
+        let mut log = Log::keyed(&c, &head.id, attempt, o.key)?;
         let mut removed = 0u64;
         let mut folders_removed = 0u64;
         let mut left: Vec<J> = Vec::new();
@@ -4038,6 +4203,9 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
         head.owner = None;
         head.updated = (svc.now_ms)();
         write_head(&c, &head)?;
+        if head.state == "undone" {
+            forget_run(svc, &head.id);
+        }
         let summary = format!("Run {}: {} files and {} folders it made were removed{}.", head.id, removed, folders_removed, if left_total > 0 { format!("; {left_total} left as they are (left_alone says why)") } else { String::new() });
         let j = J::result(
             summary,

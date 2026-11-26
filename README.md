@@ -111,7 +111,14 @@ folder that is there (that folder judged as a destination is; `undo` removes the
 when they are empty). A destination inside a source, or inside VibeCopy's own folders, is refused;
 Windows and Program Files are refused unless the shell is already elevated (then they are taken, as
 the window takes them; it never elevates itself), and a Startup folder always (`system_folder`),
-judged by the folders themselves (a junction or another spelling of the same folder included). A
+judged by the folders themselves (a junction or another spelling of the same folder included). An
+elevated use leaves a small admin-only registry key, `HKLM\SOFTWARE\VibeCopy\CommandLine`: the
+plans an elevated `plan` bound and the runs an elevated `apply` started (ids, hashes, keys and
+times, pruned after 30 days; delete the key by hand if you like). A plan made without admin rights
+never runs with them (`plan_unbound`: plan again from the elevated shell), and an elevated
+`resume`, `discard` or `undo` takes only a run an elevated `apply` recorded there, its journal as
+those elevated commands wrote it (`no_record`, `run_damaged`). So a program without admin rights
+cannot steer an elevated copy by rewriting a saved plan or a run's files. A
 copy into a source's own folder makes "(2)" copies beside it, as the window does. A destination that
 holds VibeCopy's own folders (`C:\`, your profile folder) is fine: a row that would land in them is
 skipped. The look stops at `--max` (110 s by default, up to 10 minutes; `start plan` up to a day),

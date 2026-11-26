@@ -8,6 +8,7 @@ pub mod cli_guard;
 pub mod cli_runs;
 pub mod clipboard;
 pub mod companion;
+pub mod companion_store;
 pub mod companion_write;
 pub mod conflict;
 pub mod controller;
