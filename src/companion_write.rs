@@ -26,8 +26,8 @@
 //! opens of each name as itself (FILE_OPEN_REPARSE_POINT): a link of any kind met there is
 //! `blocked`, never followed. Every folder made, every temporary file, every rename and every
 //! delete is relative to a handle held on its folder (`NtCreateFile` with `RootDirectory`,
-//! `FileRenameInformation` with `RootDirectory`, `FileDispositionInfo` on the file's own handle),
-//! never a path again. Names come from the source listing: a reserved device name, a trailing dot or
+//! `FileRenameInformation` with `RootDirectory`, the guard's `delete_by_handle` on the file's own
+//! handle), never a path again. Names come from the source listing: a reserved device name, a trailing dot or
 //! space, a colon, a control character or over 255 characters is `not_done` / `bad_name`, never
 //! fixed up. Source files are opened as themselves too (a link is not copied: `changed`; an
 //! online-only placeholder only when the plan says `--download-online`, its data then read through a
@@ -369,33 +369,14 @@ fn set_rename(h: HANDLE, root: HANDLE, name: &[u16], flags: u32, class: i32) -> 
     if status < 0 { Err(status_io(status)) } else { Ok(()) }
 }
 
-/// The open file (or empty folder) marked deleted on its own handle: gone when the handle closes.
-/// `FileDispositionInfoEx` with POSIX semantics and read-only ignored where the file system has it
-/// (a read-only file this run made, a move's read-only original: the window's `copy::remove_file`
-/// clears the flag first), else the classic disposition.
-fn delete_by(h: HANDLE) -> std::io::Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_DISPOSITION_INFO, SetFileInformationByHandle};
-    #[repr(C)]
-    struct Ex {
-        flags: u32,
-    }
-    // FILE_DISPOSITION_FLAG_DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
-    let ex = Ex { flags: 0x1 | 0x2 | 0x10 };
-    // SAFETY: the open handle (DELETE access) and a struct of the size given (21: FileDispositionInfoEx).
-    if unsafe { SetFileInformationByHandle(h, 21, (&ex as *const Ex).cast(), size_of::<Ex>() as u32) } != 0 {
-        return Ok(());
-    }
-    let first = std::io::Error::last_os_error();
-    if !matches!(first.raw_os_error(), Some(1 | 50 | 87 | 124)) {
-        return Err(first);
-    }
-    let d = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // SAFETY: as above (4: FileDispositionInfo).
-    if unsafe { SetFileInformationByHandle(h, 4, (&d as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
+// Deletes: the open file (or empty folder) is marked deleted on its own handle by the guard's
+// `delete_by_handle(.., true)`: POSIX semantics and read-only ignored where the file system has
+// them (a read-only file this run made, a move's read-only original; the window's
+// `copy::remove_file` clears the flag first). Elsewhere (FAT, exFAT, older servers) the classic
+// delete is tried first; only when it is refused on a read-only file with one name is the flag
+// cleared, through a second handle opened from this one, the delete tried again, and the flag set
+// back when that fails too. Until round 5 this module carried the first two steps as its own
+// `delete_by`.
 
 /// A file's modified time and attributes set on its handle (creation and access times left as
 /// they are: the window's engine gives a copy a new creation time and the original's modified time).
@@ -645,7 +626,7 @@ fn remote_letter(l: u16) -> bool {
     if unsafe { GetDriveTypeW(root.as_ptr()) } == 4 {
         return true;
     }
-    comp::dos_target(l).is_some_and(|t| starts_ci(&t, r"\??\UNC\") || starts_ci(&t, r"\Device\Mup\") || String::from_utf16_lossy(&t).to_ascii_lowercase().contains("redirector"))
+    guard::dos_target(l).is_some_and(|t| starts_ci(&t, r"\??\UNC\") || starts_ci(&t, r"\Device\Mup\") || String::from_utf16_lossy(&t).to_ascii_lowercase().contains("redirector"))
 }
 
 /// Whether a judged path is on another machine (`Services::net`): a share (`\\?\UNC\server\share\..`)
@@ -2077,7 +2058,7 @@ impl Work<'_, '_> {
         match nt_open(folder, &n, DELETE | READ_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS) {
             Ok(h) => {
                 let ok = info(raw(&h)).is_ok_and(|i| !i.is_link() && i.attrs & A_REPARSE == 0 && i.links == 1 && id.as_deref().is_none_or(|want| i.id.map(comp::id_text).as_deref() == Some(want)));
-                if ok && delete_by(raw(&h)).is_ok() {
+                if ok && guard::delete_by_handle(&h, true).is_ok() {
                     drop(h);
                     self.put(Ev::Gone { row: row as u32, name })?;
                     self.cleaned += 1;
@@ -2141,7 +2122,7 @@ impl Work<'_, '_> {
                 let gone = ours
                     && nt_open(h, &name, DELETE | READ_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS)
                         .ok()
-                        .is_some_and(|fh| info(raw(&fh)).is_ok_and(|i| !i.is_link() && i.attrs & A_REPARSE == 0 && i.links == 1) && delete_by(raw(&fh)).is_ok());
+                        .is_some_and(|fh| info(raw(&fh)).is_ok_and(|i| !i.is_link() && i.attrs & A_REPARSE == 0 && i.links == 1) && guard::delete_by_handle(&fh, true).is_ok());
                 if gone {
                     self.cleaned += 1;
                 } else {
@@ -2454,7 +2435,7 @@ impl Work<'_, '_> {
             }
         };
         if encrypted && info(raw(&temp)).is_ok_and(|t| t.attrs & A_ENCRYPTED == 0) {
-            let _ = delete_by(raw(&temp));
+            let _ = guard::delete_by_handle(&temp, true);
             drop(temp);
             self.put(Ev::Gone { row: i as u32, name: tname })?;
             return Ok(Out::NotDone("encrypted", Some("the destination cannot keep it encrypted".into())));
@@ -2464,7 +2445,7 @@ impl Work<'_, '_> {
         dev_pause("after_temp");
         let copied = self.copy_into(&look, &si, &temp);
         let fail = |w: &mut Work, out: Out| -> Result<Out, Fatal> {
-            let _ = delete_by(raw(&temp));
+            let _ = guard::delete_by_handle(&temp, true);
             w.put(Ev::Gone { row: i as u32, name: tname.clone() })?;
             Ok(out)
         };
@@ -2830,7 +2811,7 @@ impl Work<'_, '_> {
         if !crate::move_::may_delete_source(&e) {
             return Ok(Out::DoneNote("source_kept", if self.verify && hashed != Some(true) { "not_verified" } else { "changed" }));
         }
-        if delete_by(raw(&del)).is_err() {
+        if guard::delete_by_handle(&del, true).is_err() {
             return Ok(Out::DoneNote("source_kept", "in_use"));
         }
         drop(del);
@@ -2882,7 +2863,7 @@ fn drop_empty_folder(parent: HANDLE, name: &OsStr, want: Option<(u64, [u8; 16])>
     if i.attrs & A_REPARSE != 0 || !i.is_dir() || (want.is_some() && i.id != want) || !guard_empty(raw(&h)) {
         return false;
     }
-    delete_by(raw(&h)).is_ok()
+    guard::delete_by_handle(&h, true).is_ok()
 }
 
 /// Now as FILETIME ticks.
@@ -4192,7 +4173,7 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
                 Err(_) => Some("cannot_open"),
                 Ok(h) => match info(raw(&h)) {
                     Ok(x) if !x.is_link() && x.attrs & A_REPARSE == 0 && comp::id_text(x.id.unwrap_or_default()) == pid && x.size == size && x.mtime == mtime && x.links == 1 => {
-                        if delete_by(raw(&h)).is_ok() {
+                        if guard::delete_by_handle(&h, true).is_ok() {
                             None
                         } else {
                             Some("cannot_delete")

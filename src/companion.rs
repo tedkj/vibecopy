@@ -95,7 +95,7 @@ const PLAN: core::Cmd = core::Cmd {
         core::Opt::value("--if-exists", core::Type::Words(IF_EXISTS), core::Def::Text("ask"), "What a file already at the destination gets: ask (each such file waits for its own answer, --set; the plan is not ready while one has none), skip, keep-both (the copy goes beside it as \"name (2).ext\"), overwrite (replaced, even by an older file), overwrite-older (replaced only when the one there is older; else skipped)."),
         core::Opt { name: "--set", kind: core::Kind::Repeat(MAX_SETS), ty: core::Type::Text("path=answer"), default: core::Def::None, meaning: "One file's own answer, as the window's question gives it: the row's path below the destination (as items gives it, \\ between names; never a full path, . or ..; a leading .\\ is dropped, for a name that starts with -), =, and skip, keep-both or overwrite (replaced in one step, no copy of the old file kept, as the window's). It wins over --if-exists for that file only, and is bound in the plan. A path that names no file already at the destination is said in set_unmatched (and the plan is not ready). Split at the last =; repeats, up to 1000 times." },
         core::Opt::flag("--download-online", "Copy files kept online only (OneDrive and other cloud folders) as the window does: apply has the cloud client download each one as it is read, and folders kept online only are looked into (which makes the client fetch their listing). Bound in the plan; bytes.online_only says how much."),
-        core::Opt { name: "--exclude", kind: core::Kind::Repeat(MAX_EXCLUDES), ty: core::Type::Text("pattern"), default: core::Def::None, meaning: "Leave out what matches (up to 32, each up to 260 characters): * is any run of characters within a name, ? one character, ** any run across folders; letters case-blind. A pattern without \\ is matched against each name (node_modules, *.tmp), one with \\ against the whole path below the destination (Photos\\raw\\**). An excluded folder is not looked into." },
+        core::Opt { name: "--exclude", kind: core::Kind::Repeat(MAX_EXCLUDES), ty: core::Type::Text("pattern"), default: core::Def::None, meaning: "Leave out what matches (up to 32, each up to 260 characters): * is any run of characters within a name, ? one character (most emoji count as two), ** any run across folders; letters case-blind. A pattern without \\ is matched against each name (node_modules, *.tmp), one with \\ against the whole path below the destination (Photos\\raw\\**). An excluded folder is not looked into." },
         core::Opt::value("--items", core::Type::Number { min: 1000, max: MAX_ITEMS_CAP }, core::Def::None, "The most files, folders and links the look takes before it stops (error partial, too_many). Some 1 KB of memory per item while the plan is made; apply and resume read the plan and its journal whole, so at 5 000 000 items they need some 4 to 6 GB of memory."),
         core::limit(1, 5_000_000, 200, "How many rows are listed. Rows that replace a file come first and are listed whatever this says (up to 10 000, or up to --limit when it is higher)."),
         core::Opt::value("--max", core::Type::Duration { min_ms: 1000, max_ms: 86_400_000 }, core::Def::Text("110s"), "How long the look may take before it stops with what it found so far (error partial; such a plan is not saved). At most 10m in the foreground, 24h under start."),
@@ -114,7 +114,7 @@ const PLAN: core::Cmd = core::Cmd {
         "Refused before anything is listed: a destination inside a source or the same folder as one (inside_source, judged by the folders themselves, a junction or another name for the same folder included), a destination inside VibeCopy's own folders (own_folder; one that holds them is taken, see below), or inside Windows, Program Files or a Startup folder (system_folder; in a shell already elevated, Windows and Program Files are taken as the window takes them, a Startup folder never: this user's, all users' or any other account's); for --move, a source whose own folder is the destination (same_folder: nothing to move), a source inside VibeCopy's own folders (own_folder) or a system folder (system_folder; in a shell already elevated a move out of Windows or Program Files is taken, as for a destination, never out of a Startup folder). A copy of a source into its own folder makes \"(2)\" copies beside it, as the window does.",
         "A destination that is not there yet: its nearest folder that is there is judged as a destination is (and its own place by its text: never inside VibeCopy's own folders), each missing name must be one a folder can have (bad_name otherwise), and apply makes them one by one by handle. A share or a mapped drive is judged and looked at as a folder of this PC is; the share's server is contacted (the caller named it). A share is written \\\\server\\share\\...: device spellings, \\\\?\\UNC\\, @SSL and port forms are refused.",
         "A file kept online only (OneDrive and other cloud folders) is never opened by plan: it is listed with note online_only (bytes.online_only counts it). Without --download-online apply does not copy it (not_done, online_only) and a folder kept online only is not looked into (action unreadable, note online_only; the plan is not ready: not_walked). With --download-online such folders are looked into and apply copies such files, the cloud client downloading each as it is read (the window's way).",
-        "A destination that holds VibeCopy's own folders (C:\\, a profile folder) is taken; a row whose target would land in them is skipped (note own_folder) with everything in it. The plan file goes into VibeCopy's own plans folder, opened as itself and held: when that folder, its data folder or a folder on the way is a link, nothing is saved (refused, state own_folder_link, said first in refusals).",
+        "A destination that holds VibeCopy's own folders (C:\\, a profile folder) is taken; a row whose target would land in them is skipped (note own_folder) with everything in it. The plan file goes into VibeCopy's own plans folder, opened as itself and held: when that folder, its data folder or a folder on the way is a link, nothing is saved (refused, state own_folder_link, said first in refusals); a plan that could not be saved for any other reason has no id and is not ready either (refusals not_saved, beside the error).",
         "--exclude patterns are matched while each folder is listed, under --max: an excluded folder is never looked into. All patterns together may hold at most 64 words of 64 positions (32 patterns of up to 127 characters, fewer longer ones); more is refused before anything is looked at (pattern_too_costly).",
         "The look stops at --max, after 200 000 items (or --items) or 256 folder levels below a source: error partial with state time_limit, too_many or too_deep (stopped: a background plan asked to stop), the result exact for what was found, folders not looked into marked not_walked, rows not judged marked not_checked, and the plan not saved. A big tree: start plan runs the look in the background for up to 24h.",
         "The plan binds: each row keeps its answer (its own --set answer too), its source's identity (volume serial and file id), size and time, and what its target looked like (absent, or a file's identity, size and time); the plan keeps the destination's and each source's identity, the destination's drive, the mode, the rule, the missing folders to make and whether online-only files are downloaded. apply carries out exactly that, and only that. On a server that gives no file ids, folders and files there are proved by name, size and time instead.",
@@ -125,7 +125,7 @@ const PLAN: core::Cmd = core::Cmd {
         ("kind", &["file", "folder", "link"]),
         ("note", &["there_newer", "twin", "same_file", "already_there", "newer_there", "same_age", "link", "in_the_way", "folder_blocked", "own_folder", "online_only", "bad_name", "access_denied", "cannot_read", "link_now", "not_walked", "too_deep"]),
         ("answer", &["skip", "keep-both", "overwrite"]),
-        ("refusals", &["own_folder_link", "conflicts", "set_unmatched", "not_enough_space", "space_unknown", "not_walked", "blocked", "targets_unknown"]),
+        ("refusals", &["own_folder_link", "conflicts", "set_unmatched", "not_enough_space", "space_unknown", "not_walked", "blocked", "targets_unknown", "not_saved"]),
         ("cut", &["time_limit", "too_many", "too_deep", "stopped"]),
         ("mode", &["copy", "move"]),
     ],
@@ -296,7 +296,7 @@ const STATES: &[&str] = &[
     "too_many",
     "too_deep",
     "damaged",
-    PROFILE_OFF_PC,
+    core::PROFILE_OFF_PC,
     // the writers
     "needs_window",
     "not_ready",
@@ -538,7 +538,7 @@ impl Services {
 
 /// The app's own folders, as the window has them (`host::paths_unverified`: named without Windows
 /// checking them, so a profile redirected to a share is never contacted to find them; their text
-/// is judged where they are used, `protected_with`, `on_this_pc`), or a dev home's in a dev-hooks
+/// is judged where they are used, `guard::protected_on_pc`, `guard::on_this_pc`), or a dev home's in a dev-hooks
 /// build with VIBECOPY_DEV_HOME set, as the window's `main` takes it.
 pub fn folders() -> crate::host::Paths {
     #[allow(unused_mut)]
@@ -744,143 +744,10 @@ pub fn open_net_root(root: &Path) -> std::io::Result<std::os::windows::io::Owned
 }
 
 // ---------- the app's own folders, judged by their text ----------
-
-/// Why a command that needs VibeCopy's own folders did nothing: one of them is not on this PC
-/// (this user's profile is kept on a server, also through a drive letter mapped to it), and
-/// nothing there is opened.
-pub const PROFILE_OFF_PC: &str = "profile_off_pc";
-
-/// No server at all, not even a mapped one: the app's own folders are judged as if none were
-/// known, so one on a share is refused by its text, never contacted (a drive letter mapped to a
-/// share passes the text and is refused by the guard's walk, which asks Windows' drive table,
-/// never the share).
-struct NoServer;
-
-impl Places for NoServer {
-    fn remembered(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn connected(&self) -> Vec<String> {
-        Vec::new()
-    }
-}
-
-/// Whether one of the app's own folders is on this PC, nothing contacted: its text by the path
-/// rule with no server known, then the guard's walk from the drive down (a junction onto a folder
-/// of a local drive is judged and passed, nothing followed). Not there at all is on this PC (the
-/// window makes it there); every other answer of the walk (a share, a mapped drive, a symbolic
-/// link, a junction onto anything else, Windows' own error) is not.
-pub fn on_this_pc(p: &Path) -> bool {
-    let Ok(c) = guard::check_path(p, Path::new(""), &NoServer) else { return false };
-    matches!(guard::walk(&c, guard::WalkRules { junctions: true, ..guard::WalkRules::default() }), Ok(_) | Err(guard::WalkRefusal::Missing { .. }))
-}
-
-/// The folders no output may go into (`Protected`), and the app's own folders that are NOT on
-/// this PC (`on_this_pc`). `Protected::new` opens the own folders as given when an output is
-/// checked, so one not on this PC is left out of it and never contacted; an output inside it is
-/// refused by its text alone instead (`off_pc_refusal`), so a session connected to that server
-/// cannot replace the window's files through a share spelling. The system folders are the
-/// guard's (fetched unverified, one off this PC kept as text).
-fn protected_with(own: Vec<PathBuf>, protect_system: bool) -> (Protected, Vec<PathBuf>) {
-    let (here, off): (Vec<PathBuf>, Vec<PathBuf>) = own.into_iter().partition(|p| on_this_pc(p));
-    (Protected::new(here, protect_system), off)
-}
-
-/// What Windows' drive table says a drive letter is (`QueryDosDeviceW` on `X:`: the table of this
-/// logon session, read locally; nothing is opened or contacted): its first target, as units.
-pub(crate) fn dos_target(letter: u16) -> Option<Vec<u16>> {
-    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
-    let name = [letter, u16::from(b':'), 0];
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: a NUL-ended device name and a buffer of the length given.
-    let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if n == 0 {
-        return None;
-    }
-    let end = buf.iter().position(|&c| c == 0).unwrap_or(n);
-    buf.truncate(end);
-    Some(buf)
-}
-
-/// A path's text for comparing with a folder off this PC, nothing opened: absolute and verbatim
-/// (`cli_guard::verbatim`, text), the verbatim prefix taken off (`\\?\UNC\srv` is `\\srv`), a drive
-/// letter that `table` maps to a share written as that share (`\Device\LanmanRedirector\;Z:…\srv\
-/// share`, the newer `\Device\Mup\;LanmanRedirector\;Z:…\srv\share`, `\??\UNC\srv\share` for a
-/// `subst` onto one) and a `subst` onto a local path followed (at most four times), then lower
-/// case with no trailing separator.
-fn share_key(p: &Path, table: &dyn Fn(u16) -> Option<Vec<u16>>) -> String {
-    use std::os::windows::ffi::OsStrExt;
-    let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-    let starts = |v: &[u16], pre: &str| v.len() >= pre.len() && String::from_utf16_lossy(&v[..pre.encode_utf16().count()]).eq_ignore_ascii_case(pre);
-    let mut v: Vec<u16> = guard::verbatim(p, Path::new("")).as_os_str().encode_wide().collect();
-    for _ in 0..4 {
-        if starts(&v, r"\\?\UNC\") {
-            v = [w(r"\\"), v[8..].to_vec()].concat();
-        } else if starts(&v, r"\\?\") {
-            v = v[4..].to_vec();
-        }
-        let letter = v.len() >= 2 && v[1] == u16::from(b':') && v[0] < 128 && (v[0] as u8).is_ascii_alphabetic();
-        let Some(target) = letter.then(|| table(v[0])).flatten() else { break };
-        let rest = v[2..].to_vec();
-        if starts(&target, r"\??\UNC\") {
-            v = [w(r"\\"), target[8..].to_vec(), rest].concat();
-            break;
-        }
-        if starts(&target, r"\??\") {
-            v = [target[4..].to_vec(), rest].concat();
-            continue;
-        }
-        // A redirector's name for the drive: the share follows its `\;X:<id>` part.
-        let t = String::from_utf16_lossy(&target);
-        if let Some(at) = t.rfind(r"\;").and_then(|i| t[i + 2..].find('\\').map(|j| i + 2 + j + 1)) {
-            v = [w(r"\\"), w(&t[at..]), rest].concat();
-        }
-        break;
-    }
-    String::from_utf16_lossy(&v).to_lowercase().trim_end_matches('\\').to_string()
-}
-
-/// `path` is one of `folders` or inside one, by text only (`share_key`, whole parts).
-fn inside_by_share(path: &Path, folders: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> bool {
-    let k = share_key(path, table);
-    folders.iter().map(|f| share_key(f, table)).any(|f| !f.is_empty() && (k == f || k.strip_prefix(&f).is_some_and(|r| r.starts_with('\\'))))
-}
-
-/// The refusal of an output file inside an own folder that is not on this PC (`protected_with`'s
-/// second value), by its text alone, in core's shape (`own_folder`), before core runs the command
-/// and before anything is opened: `--out` first, then the command's other output files (options,
-/// then positionals), as core judges them. A refused `--out` is not written; another refused
-/// file's document goes to `--out` when core would write `--out` (its own checks pass), as core
-/// does. None: core judges the line as always (a wrong line, a refused text and every other
-/// refusal stay core's).
-fn off_pc_refusal(args: &[OsString], s: &Services, protected: &Protected, off_pc: &[PathBuf], table: &dyn Fn(u16) -> Option<Vec<u16>>) -> Option<(String, i32)> {
-    let p = core::parse(&APP, args).ok()?;
-    let inside = |v: &std::ffi::OsStr| guard::check_path(Path::new(v), &s.cwd, &SessionPlaces(s)).is_ok_and(|c| inside_by_share(c.as_path(), off_pc, table));
-    // Core names a started command by what started it.
-    let shown = p.via.map_or(p.name(), |w| w.name);
-    let refusal = |option: &str, allowed: &[&str], v: &std::ffi::OsStr| core::render::<()>(&APP, s.elevated, Some(shown), None, Some(&core::file_refusal(&APP, option, allowed, Path::new(v), guard::Refusal::OwnFolder)));
-    let opts: Vec<&core::Opt> = p.command.options.iter().chain(p.via.map_or(&[][..], |w| w.options)).collect();
-    let has_out = opts.iter().any(|o| o.name == "--out") || (p.via.is_none() && !p.command.hidden);
-    let out = if has_out { p.text("--out") } else { None };
-    if let Some(v) = out
-        && inside(v)
-    {
-        return Some((refusal("--out", &[".json"], v), 1));
-    }
-    let mut files: Vec<(&str, &[&str], &std::ffi::OsStr)> = opts.iter().filter_map(|o| if let (core::Type::File(a), false) = (o.ty, o.name == "--out") { p.text(o.name).map(|v| (o.name, a, v)) } else { None }).collect();
-    files.extend(p.command.args.iter().zip(&p.args).filter_map(|(a, v)| if let core::Type::File(al) = a.ty { Some((a.name, al, v.as_os_str())) } else { None }));
-    let (option, allowed, v) = files.into_iter().find(|f| inside(f.2))?;
-    let doc = refusal(option, allowed, v);
-    // A started command's `--out` is its run file's place, not this document's: nothing written.
-    if let (Some(o), None) = (out, p.via) {
-        // As core: `--out` is judged first; a refused `--out` is core's to answer.
-        let overwrite = p.given("--overwrite");
-        let c = guard::check_path(Path::new(o), &s.cwd, &SessionPlaces(s)).ok()?;
-        guard::check_output(&c, &[".json"], overwrite, protected, &*s.probe).ok()?;
-        let _ = (s.write)(&c, doc.as_bytes(), overwrite, protected);
-    }
-    Some((doc, 1))
-}
+//
+// The guard and core carry this block now (`guard::on_this_pc`, `guard::protected_on_pc`,
+// `guard::dos_target`, `guard::inside_by_share`, `core::off_pc_refusal`, `core::PROFILE_OFF_PC`):
+// the own folders not on this PC are never opened, and an output into one is refused by its text.
 
 // ---------- the one judge ----------
 
@@ -967,7 +834,7 @@ pub fn run(args: &[OsString], services: impl FnOnce() -> Services) -> i32 {
     // The hooks write into the runs folder (a background copy's refusal, its panic): only one on
     // this PC is handed to them.
     let local = folders().local_data;
-    if on_this_pc(&local) {
+    if guard::on_this_pc(&local) {
         let _ = LOCAL_DATA.set(local);
     }
     let code = core::run(&APP, services, |s| execute(args, s));
@@ -984,13 +851,11 @@ pub fn run(args: &[OsString], services: impl FnOnce() -> Services) -> i32 {
 pub fn execute(args: &[OsString], svc: &Services) -> (String, i32) {
     let places = SessionPlaces(svc);
     // The own folders not on this PC are never opened; an output into one is refused by its text.
-    let (protected, off_pc) = protected_with(svc.own(), svc.protect_system);
-    if !off_pc.is_empty()
-        && let Some(refused) = off_pc_refusal(args, svc, &protected, &off_pc, &dos_target)
-    {
+    let (protected, off_pc) = guard::protected_on_pc(&svc.own(), svc.protect_system);
+    let world = core::World { places: &places, probe: &*svc.probe, write: &*svc.write, protected, elevated: svc.elevated, cwd: svc.cwd.clone() };
+    if let Some(refused) = core::off_pc_refusal(&APP, args, &world, &off_pc) {
         return refused;
     }
-    let world = core::World { places: &places, probe: &*svc.probe, write: &*svc.write, protected, elevated: svc.elevated, cwd: svc.cwd.clone() };
     let prepare = |p: &core::Parsed| {
         // Live checks only: a panic on purpose, to see the hook answer (tests/pe.rs). Never shipped.
         #[cfg(feature = "dev-hooks")]
@@ -1016,7 +881,7 @@ pub fn execute(args: &[OsString], svc: &Services) -> (String, i32) {
         // plan keeps its plan file and queue reads the window's queue, both in VibeCopy's own
         // folder: neither is opened while one of its own folders is not on this PC.
         if !off_pc.is_empty() && !matches!(l, Line::Core) {
-            return core::Outcome::fail(Failure::refused("One of VibeCopy's own folders is not on this PC (this user's profile is kept on a server), so nothing was read or written there.", PROFILE_OFF_PC));
+            return core::Outcome::fail(Failure::refused("One of VibeCopy's own folders is not on this PC (this user's profile is kept on a server), so nothing was read or written there.", core::PROFILE_OFF_PC));
         }
         body(l, call, svc)
     })
@@ -2982,7 +2847,8 @@ fn write_plan(held: &Held, id: &str, body: &[u8]) -> std::io::Result<()> {
 
 /// The plan files made more than PLAN_DAYS ago go, by the time in their id: the held folder's
 /// entries read through its handle (FileFullDirectoryInfo); an entry named exactly `<id>.json`
-/// (or `<id>.applied`, apply's mark of that plan) that is a regular file (no folder, no reparse point) is opened by the folder's handle as
+/// (or `<id>.applied`, apply's mark of that plan, or `~<id>.tmp`, the temporary file of a `plan`
+/// killed before its rename) that is a regular file (no folder, no reparse point) is opened by the folder's handle as
 /// itself (FILE_OPEN_REPARSE_POINT), looked at again through that handle, and only then marked
 /// deleted. Anything else in the folder is left alone. At most 100 000 entries are read.
 fn prune_plans(held: &Held, now_ms: i64) -> u64 {
@@ -3012,9 +2878,10 @@ fn prune_plans(held: &Held, now_ms: i64) -> u64 {
             let name = unsafe { std::slice::from_raw_parts(base.add(at + name_at) as *const u16, e.FileNameLength as usize / 2) };
             seen += 1;
             let text = String::from_utf16_lossy(name);
-            // A plan file, or its mark (`<id>.applied`, apply's: made once, kept as long as the plan).
+            // A plan file, its mark (`<id>.applied`, apply's: made once, kept as long as the plan),
+            // or a plan's temporary file (`~<id>.tmp`) that a killed `plan` left before its rename.
             if e.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0
-                && let Some(id) = text.strip_suffix(".json").or_else(|| text.strip_suffix(".applied"))
+                && let Some(id) = text.strip_suffix(".json").or_else(|| text.strip_suffix(".applied")).or_else(|| text.strip_prefix('~').and_then(|t| t.strip_suffix(".tmp")))
                 && is_plan_id(id)
                 && id[..15].parse::<i64>().is_ok_and(|ms| ms < cutoff)
             {
@@ -3118,7 +2985,7 @@ pub(crate) fn in_startup(c: &Checked) -> bool {
     }
     // And by identity where they can be opened: the profiles folder's own entries (a folder on this
     // PC, listed read-only), each one's Startup path.
-    if let Some(p) = profiles.filter(|p| on_this_pc(p))
+    if let Some(p) = profiles.filter(|p| guard::on_this_pc(p))
         && let Ok(rd) = std::fs::read_dir(&p)
     {
         all.extend(rd.flatten().take(4096).map(|e| p.join(e.file_name()).join(PROFILE_STARTUP)));
@@ -3126,7 +2993,7 @@ pub(crate) fn in_startup(c: &Checked) -> bool {
     if guard::inside_by_text(c.as_path(), &all) {
         return true;
     }
-    let here: Vec<PathBuf> = all.into_iter().filter(|p| on_this_pc(p)).collect();
+    let here: Vec<PathBuf> = all.into_iter().filter(|p| guard::on_this_pc(p)).collect();
     guard::inside(c, &here).unwrap_or(true)
 }
 
@@ -3411,6 +3278,11 @@ fn plan(a: &PlanArgs, svc: &Services, hooks: &PlanHooks) -> core::Outcome<J> {
             }
         }
     }
+    // A plan that could not be saved has no id, so it is not ready either (writer round L1): said
+    // in refusals beside the error (a link on the way says own_folder_link already).
+    if save_error.is_some() && !refusals.contains(&"own_folder_link") {
+        refusals.push("not_saved");
+    }
     let ready = complete && refusals.is_empty();
 
     // The rows as listed: replace first (over a newer file first), never cut by --limit up to the
@@ -3545,6 +3417,9 @@ fn plan_summary(a: &PlanArgs, rows: &[Row], s: &Said) -> String {
     let mut out = String::new();
     if s.refusals.first() == Some(&"own_folder_link") {
         out.push_str("VibeCopy's plans folder is a link or is reached through one, so the plan was not saved. ");
+    }
+    if s.refusals.contains(&"not_saved") {
+        out.push_str("The plan was worked out but could not be saved, so it has no id. ");
     }
     if let Some(c) = s.cut {
         out.push_str(match c {
