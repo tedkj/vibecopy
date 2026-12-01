@@ -371,6 +371,40 @@ pub fn file_id(path: &Path) -> Option<(u64, [u8; 16])> {
     }
 }
 
+/// The file system's name of the volume `dir` is on ("NTFS", "FAT32", "exFAT"), as the volume
+/// answers it for the folder opened as itself; None when it cannot be asked.
+pub fn file_system(dir: &Path) -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeInformationByHandleW,
+        OPEN_EXISTING,
+    };
+    let w = wide(dir);
+    let mut name = [0u16; 64];
+    // SAFETY: a plain open for attributes and a query into a buffer of the given length.
+    unsafe {
+        let h = CreateFileW(
+            w.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let ok = GetVolumeInformationByHandleW(h, std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), name.as_mut_ptr(), name.len() as u32) != 0;
+        CloseHandle(h);
+        if !ok {
+            return None;
+        }
+    }
+    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    Some(String::from_utf16_lossy(&name[..end]))
+}
+
 /// Free bytes for this user on the volume of `dir` (an existing folder).
 pub fn free_space(dir: &Path) -> io::Result<u64> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;

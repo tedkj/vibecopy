@@ -115,6 +115,7 @@ const PLAN: core::Cmd = core::Cmd {
         "A destination that is not there yet: its nearest folder that is there is judged as a destination is (and its own place by its text: never inside VibeCopy's own folders), each missing name must be one a folder can have (bad_name otherwise), and apply makes them one by one by handle. A share or a mapped drive is judged and looked at as a folder of this PC is; the share's server is contacted (the caller named it). A share is written \\\\server\\share\\...: device spellings, \\\\?\\UNC\\, @SSL and port forms are refused.",
         "A file kept online only (OneDrive and other cloud folders) is never opened by plan: it is listed with note online_only (bytes.online_only counts it). Without --download-online apply does not copy it (not_done, online_only) and a folder kept online only is not looked into (action unreadable, note online_only; the plan is not ready: not_walked). With --download-online such folders are looked into and apply copies such files, the cloud client downloading each as it is read (the window's way).",
         "A destination that holds VibeCopy's own folders (C:\\, a profile folder) is taken; a row whose target would land in them is skipped (note own_folder) with everything in it. The plan file goes into VibeCopy's own plans folder, opened as itself and held: when that folder, its data folder or a folder on the way is a link, nothing is saved (refused, state own_folder_link, said first in refusals); a plan that could not be saved for any other reason has no id and is not ready either (refusals not_saved, beside the error).",
+        "FAT32 cannot hold a file of 4 GB or more: onto a destination whose drive answers FAT32 (or FAT), such a file's row is blocked with note too_big_for_fat32 and the plan is not ready (blocked). exFAT has no such limit.",
         "--exclude patterns are matched while each folder is listed, under --max: an excluded folder is never looked into. All patterns together may hold at most 64 words of 64 positions (32 patterns of up to 127 characters, fewer longer ones); more is refused before anything is looked at (pattern_too_costly).",
         "The look stops at --max, after 200 000 items (or --items) or 256 folder levels below a source: error partial with state time_limit, too_many or too_deep (stopped: a background plan asked to stop), the result exact for what was found, folders not looked into marked not_walked, rows not judged marked not_checked, and the plan not saved. A big tree: start plan runs the look in the background for up to 24h.",
         "The plan binds: each row keeps its answer (its own --set answer too), its source's identity (volume serial and file id), size and time, and what its target looked like (absent, or a file's identity, size and time); the plan keeps the destination's and each source's identity, the destination's drive, the mode, the rule, the missing folders to make and whether online-only files are downloaded. apply carries out exactly that, and only that. On a server that gives no file ids, folders and files there are proved by name, size and time instead.",
@@ -123,7 +124,7 @@ const PLAN: core::Cmd = core::Cmd {
     values: &[
         ("action", &["copy", "replace", "keep_both", "skip", "ask", "blocked", "unreadable", "unknown", "not_checked", "make", "merge"]),
         ("kind", &["file", "folder", "link"]),
-        ("note", &["there_newer", "twin", "same_file", "already_there", "newer_there", "same_age", "link", "in_the_way", "folder_blocked", "own_folder", "online_only", "bad_name", "access_denied", "cannot_read", "link_now", "not_walked", "too_deep"]),
+        ("note", &["there_newer", "twin", "same_file", "already_there", "newer_there", "same_age", "link", "in_the_way", "folder_blocked", "own_folder", "online_only", "bad_name", "access_denied", "cannot_read", "link_now", "not_walked", "too_deep", "too_big_for_fat32"]),
         ("answer", &["skip", "keep-both", "overwrite"]),
         ("refusals", &["own_folder_link", "conflicts", "set_unmatched", "not_enough_space", "space_unknown", "not_walked", "blocked", "targets_unknown", "not_saved"]),
         ("cut", &["time_limit", "too_many", "too_deep", "stopped"]),
@@ -425,6 +426,8 @@ pub type FreeFn = Box<dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync>;
 pub type IdFn = Box<dyn Fn(&Path) -> Option<(u64, [u8; 16])> + Send + Sync>;
 /// A folder's volume serial.
 pub type VolumeFn = Box<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+/// A folder's file system's name.
+pub type FsFn = Box<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 /// A detached copy of this exe started with these arguments in this folder.
 pub type SpawnFn = Box<dyn Fn(&[OsString], &Path) -> Result<crate::cli_runs::Process, String> + Send + Sync>;
 /// An output file written whole or not at all (cli_guard::write_output).
@@ -452,6 +455,9 @@ pub struct Services {
     pub free: FreeFn,
     /// The volume serial of a folder (`copy::file_id`).
     pub volume: VolumeFn,
+    /// The file system's name of a folder's volume (`copy::file_system`): FAT32 cannot hold a
+    /// file of 4 GB or more.
+    pub file_system: FsFn,
     /// A file's or folder's identity as itself (`copy::file_id`): the plan binds each target seen
     /// and each source root by it (F19).
     pub id: IdFn,
@@ -501,6 +507,7 @@ impl Services {
             same: Box::new(|a, b| matches!((crate::copy::file_id(a), crate::copy::file_id(b)), (Some(x), Some(y)) if x == y)),
             free: Box::new(crate::copy::free_space),
             volume: Box::new(|p| crate::copy::file_id(p).map(|(serial, _)| serial)),
+            file_system: Box::new(crate::copy::file_system),
             id: Box::new(crate::copy::file_id),
             connected: Box::new(guard::session_servers),
             net: Box::new(cw::net_parts),
@@ -3079,6 +3086,9 @@ fn missing_dest(svc: &Services, judge: &Judge, dest: &Checked, to: &Path) -> Res
     }
 }
 
+/// The smallest file FAT32 cannot hold: 4 GiB (its largest is one byte less).
+const FAT32_TOO_BIG: u64 = 1 << 32;
+
 fn plan(a: &PlanArgs, svc: &Services, hooks: &PlanHooks) -> core::Outcome<J> {
     let started = Instant::now();
     let deadline = started + a.max;
@@ -3159,11 +3169,19 @@ fn plan(a: &PlanArgs, svc: &Services, hooks: &PlanHooks) -> core::Outcome<J> {
     let checked: Vec<Checked> = sources.iter().map(|(c, _)| c.clone()).collect();
     let answers: std::collections::BTreeMap<paths::Key, conflict::Choice> = a.sets.iter().map(|(p, c)| (paths::Key(paths::path_key(Path::new(p))), *c)).collect();
     let ask = WorkAsk { own: &own, policy: a.policy, excludes: &a.excludes, deadline, dest_new: make.is_some(), answers: &answers, max_items: a.items, download: a.download, hooks };
-    let planned = work_out(svc, &checked, &dest, &ask);
+    let mut planned = work_out(svc, &checked, &dest, &ask);
     let elapsed_ms = started.elapsed().as_millis() as u64;
     // Free space and the drive: the destination's own, or the folder a new one is made in.
     let free = (svc.free)(there.as_path()).ok();
     let volume = (svc.volume)(there.as_path());
+    // FAT32 cannot hold a file of 4 GB or more (exFAT can): such a row would fail at apply, so it
+    // is blocked here, by what the destination's volume answers as its file system.
+    if (svc.file_system)(there.as_path()).is_some_and(|n| n.eq_ignore_ascii_case("FAT32") || n.eq_ignore_ascii_case("FAT")) {
+        for r in planned.rows.iter_mut().filter(|r| !r.dir && !r.link && r.size >= FAT32_TOO_BIG && matches!(r.act, Act::Copy | Act::Replace | Act::KeepBoth)) {
+            r.act = Act::Blocked;
+            r.note = Some("too_big_for_fat32");
+        }
+    }
     let rows = &planned.rows;
     // --set paths that decided no row (they name no file already at the destination).
     let set_unmatched: Vec<&str> = a.sets.iter().filter(|(p, _)| !rows.iter().any(|r| r.answer.is_some() && paths::same_path(&r.rel, Path::new(p)))).map(|(p, _)| p.as_str()).collect();
@@ -3488,9 +3506,13 @@ fn plan_summary(a: &PlanArgs, rows: &[Row], s: &Said) -> String {
     if ask > 0 {
         out.push_str(&format!(" {} already there wait for an answer (--if-exists or --set).", f(ask)));
     }
-    let stuck = n(Act::Blocked) + n(Act::Unreadable) + n(Act::Unknown);
+    let too_big = rows.iter().filter(|r| r.note == Some("too_big_for_fat32")).count() as u64;
+    let stuck = n(Act::Blocked) + n(Act::Unreadable) + n(Act::Unknown) - too_big;
     if stuck > 0 {
         out.push_str(&format!(" {} cannot be copied as things stand.", plural_items(stuck)));
+    }
+    if too_big > 0 {
+        out.push_str(&format!(" FAT32 cannot hold a file of 4 GB or more, so {} cannot be copied there.", f(too_big)));
     }
     match (s.free, s.enough) {
         (Some(fr), Some(true)) => out.push_str(&format!(" {} free there: enough.", b(fr))),
