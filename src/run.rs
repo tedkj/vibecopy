@@ -114,9 +114,9 @@ pub fn run(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note
 /// followed, so what it leads to is no source); the destination is resolved once for all of them
 /// (`DEST_RESOLVED` counts it for the tests), and Pause and Cancel are looked at between sources.
 /// The destination's nearest folder that is there is what is judged (the job may make the rest).
-/// A share is judged by identity only when this logon session has a drive letter mapped to its
-/// server (the guard's rule for a share written `\\server\share`); any other share, or a folder
-/// the guard cannot tell, is judged by its text alone, as before.
+/// A destination on a share written `\\server\share\..` is judged by identity too, its own server
+/// taken as known (the job writes there a moment later anyway); a folder the guard cannot tell is
+/// judged by its text alone, as before.
 pub fn into_itself(sources: &[PathBuf], dest: &Path, disk: &dyn Disk, ctl: &Control) -> Option<End> {
     let stopped = |s: &Path| End::Stopped(format!("The destination is inside {}, one of the sources.", paths::shown(s)));
     let mut folders: Vec<&PathBuf> = Vec::new();
@@ -144,14 +144,43 @@ pub fn into_itself(sources: &[PathBuf], dest: &Path, disk: &dyn Disk, ctl: &Cont
     use crate::cli_guard as guard;
     DEST_RESOLVED.with(|n| n.set(n.get() + 1));
     let there = long(dest).ancestors().find(|a| std::fs::metadata(a).is_ok_and(|m| m.is_dir())).map(Path::to_path_buf)?;
-    let c = guard::check_path(&paths::short(&there), Path::new(""), &guard::NoPlaces).ok()?;
+    // A share's server is taken as known: the job writes there a moment later anyway, so judging
+    // the destination contacts nothing it would not.
+    let plain = paths::short(&there);
+    let place = DestServer(guard::server_of(&plain.to_string_lossy()));
+    let c = guard::check_path(&plain, Path::new(""), &place).ok()?;
     let all: Vec<PathBuf> = folders.iter().map(|s| long(s)).collect();
     if !guard::inside(&c, &all).unwrap_or(false) {
         return None;
     }
-    // Inside one of them (the rare case): which one, for the sentence.
-    let s = folders.iter().find(|s| guard::inside(&c, &[long(s)]).unwrap_or(false)).unwrap_or(&folders[0]);
-    Some(stopped(s))
+    // Inside one of them (the rare case): which one, for the sentence, by the identities of the
+    // destination's own folder and the folders above it (where it really is, read once), each
+    // source's own identity compared with them; Pause and Cancel looked at between sources.
+    let mut ids = Vec::new();
+    if let Ok(real) = std::fs::canonicalize(&there) {
+        ids.extend(real.ancestors().filter_map(copy::file_id));
+    }
+    for s in &folders {
+        if ctl.cancelled() {
+            return Some(End::Cancelled);
+        }
+        if ctl.paused() {
+            return Some(End::Paused);
+        }
+        if copy::file_id(&long(s)).is_some_and(|id| ids.contains(&id)) {
+            return Some(stopped(s));
+        }
+    }
+    Some(stopped(folders[0]))
+}
+
+/// The guard's places for a job's destination: its own server only (`into_itself`).
+struct DestServer(Option<String>);
+
+impl crate::cli_guard::Places for DestServer {
+    fn remembered(&self) -> Vec<String> {
+        self.0.iter().cloned().collect()
+    }
 }
 
 thread_local! {
@@ -165,9 +194,15 @@ fn run_job(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note
         let j = job.lock().unwrap();
         (j.id, j.sources.clone(), j.dest.clone(), j.mode, j.verify, j.scanned, j.restored)
     };
-    // Never into itself: a folder copied into its own subfolder would copy its copies.
+    // Never into itself: a folder copied into its own subfolder would copy its copies. It looks at
+    // every source (on a share that takes seconds): the window shows Counting meanwhile.
+    let was = job.lock().unwrap().live.phase;
+    set_live(job, |l| l.phase = Phase::Counting);
     if let Some(end) = into_itself(&sources, &dest, disk, ctl) {
         return end;
+    }
+    if scanned {
+        set_live(job, |l| l.phase = was);
     }
     if !scanned {
         set_live(job, |l| l.phase = Phase::Counting);
