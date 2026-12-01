@@ -1,6 +1,6 @@
 [package]
 name = "vibecopy"
-version = "0.1.0-preview"
+version = "0.2.0-preview"
 description = "VibeCopy: Copies and moves that finish: a queue you can pause and resume, with every file checked if you like."
 authors = ["Ted K. Johansen"]
 license = "AGPL-3.0-only"
