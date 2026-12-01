@@ -282,6 +282,21 @@ impl Info {
     }
 }
 
+/// Whether the open item's volume refuses the 128-bit file id query (FileIdInfo: FAT32 and exFAT
+/// answer error 87, measured, as do some servers), so its identity is the older 64-bit index, which
+/// on FAT and exFAT names a PLACE (the entry's slot in its folder), not a file: it moves when the
+/// item is renamed (`cli_guard`, "FAT and exFAT"). The shared guard falls back on that same answer.
+/// Used only for an EMPTY folder a run made (`drop_empty_folder`): one renamed back and forth there
+/// still goes; a file is never judged by it.
+fn ids_are_places(h: HANDLE) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx};
+    // SAFETY: plain data, filled by the call.
+    let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: an open handle and a struct of the size given.
+    let ok = unsafe { GetFileInformationByHandleEx(h, FileIdInfo, (&mut info as *mut FILE_ID_INFO).cast(), size_of::<FILE_ID_INFO>() as u32) } != 0;
+    !ok && matches!(std::io::Error::last_os_error().raw_os_error(), Some(1 | 50 | 87))
+}
+
 /// A file's or folder's identity by its handle, exactly as `copy::file_id` reads it by path
 /// (FileIdInfo, else the older 64-bit index; zeros are unknown).
 pub(crate) fn identity(h: HANDLE) -> Option<(u64, [u8; 16])> {
@@ -311,7 +326,12 @@ pub(crate) fn info(h: HANDLE) -> std::io::Result<Info> {
     // SAFETY: plain data, filled by the calls; an open handle.
     unsafe {
         let mut t: FILE_ATTRIBUTE_TAG_INFO = std::mem::zeroed();
-        if GetFileInformationByHandleEx(h, FileAttributeTagInfo, (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) == 0 {
+        let tagged = GetFileInformationByHandleEx(h, FileAttributeTagInfo, (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) != 0;
+        // FAT32 and exFAT (measured on a stick: error 87), and some servers (1 or 50), do not answer
+        // the tag query: the attributes come from FileBasicInfo below, as the guard's own looks
+        // take them (`cli_guard`, "FAT and exFAT").
+        let untagged = !tagged && matches!(std::io::Error::last_os_error().raw_os_error(), Some(1 | 50 | 87));
+        if !tagged && !untagged {
             return Err(std::io::Error::last_os_error());
         }
         let mut b: FILE_BASIC_INFO = std::mem::zeroed();
@@ -322,10 +342,13 @@ pub(crate) fn info(h: HANDLE) -> std::io::Result<Info> {
         if GetFileInformationByHandleEx(h, FileStandardInfo, (&mut s as *mut FILE_STANDARD_INFO).cast(), size_of::<FILE_STANDARD_INFO>() as u32) == 0 {
             return Err(std::io::Error::last_os_error());
         }
+        // Without the tag: such a volume holds no reparse point, so a reparse bit there all the
+        // same is a link of no known kind (the surrogate bit alone): never a plain file or folder.
+        let (attrs, tag) = if tagged { (t.FileAttributes, t.ReparseTag) } else { (b.FileAttributes, SURROGATE) };
         Ok(Info {
-            attrs: t.FileAttributes,
-            tag: if t.FileAttributes & A_REPARSE != 0 { t.ReparseTag } else { 0 },
-            size: if t.FileAttributes & A_DIRECTORY != 0 { 0 } else { s.EndOfFile.max(0) as u64 },
+            attrs,
+            tag: if attrs & A_REPARSE != 0 { tag } else { 0 },
+            size: if attrs & A_DIRECTORY != 0 { 0 } else { s.EndOfFile.max(0) as u64 },
             mtime: b.LastWriteTime.max(0) as u64,
             ctime: b.ChangeTime,
             links: s.NumberOfLinks,
@@ -1190,6 +1213,11 @@ pub(crate) enum Ev {
     /// `src`: the original as it was read for this copy (identity, size, modified and change
     /// time; none on a line recovered after a kill): a move deletes the original only when it is
     /// still exactly that (COPYW-N-3).
+    /// `at`: the copy's identity read AFTER its rename into place, by the same handle (`id` is the
+    /// temporary file's, which `made_ids` binds): on FAT and exFAT an id names the entry's place
+    /// and moves with that rename, on NTFS and shares it is `id`. None on a line written before
+    /// adapt round 6: such a line is then judged by `id`, so on a stick its copy is never taken
+    /// for proved (undo leaves it, a move keeps its original).
     #[serde(rename = "p")]
     Placed {
         row: u32,
@@ -1199,6 +1227,8 @@ pub(crate) enum Ev {
         replaced: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         src: Option<SrcStamp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
     },
     /// A folder is about to be made.
     #[serde(rename = "m")]
@@ -1304,6 +1334,15 @@ pub(crate) struct PlacedRec {
     pub mtime: u64,
     pub replaced: bool,
     pub src: Option<SrcStamp>,
+    /// The identity after the rename into place (`Ev::Placed::at`).
+    pub at: Option<String>,
+}
+
+impl PlacedRec {
+    /// The identity the copy has at its final name: `at`, else (a line from before) `id`.
+    fn now_id(&self) -> &str {
+        self.at.as_deref().unwrap_or(&self.id)
+    }
 }
 
 /// A row's state, rebuilt from the journal.
@@ -1349,8 +1388,8 @@ impl Ev {
                     st.temp = None;
                 }
             }
-            Ev::Placed { id, size, mtime, replaced, src, .. } => {
-                st.placed = Some(PlacedRec { id: id.clone(), size: *size, mtime: *mtime, replaced: *replaced, src: src.clone() });
+            Ev::Placed { id, size, mtime, replaced, src, at, .. } => {
+                st.placed = Some(PlacedRec { id: id.clone(), size: *size, mtime: *mtime, replaced: *replaced, src: src.clone(), at: at.clone() });
                 st.temp = None;
             }
             Ev::Mkdir { .. } => st.mkdir = true,
@@ -1474,7 +1513,7 @@ fn line_ok(run: &str, e: &Ev) -> bool {
     match e {
         Ev::Temp { name, .. } | Ev::Gone { name, .. } => temp_ok(run, name),
         Ev::Made { name, id, .. } => temp_ok(run, name) && parse_id(id).is_some(),
-        Ev::Placed { id, src, .. } => parse_id(id).is_some() && src.as_ref().is_none_or(|s| parse_id(&s.id).is_some()),
+        Ev::Placed { id, src, at, .. } => parse_id(id).is_some() && src.as_ref().is_none_or(|s| parse_id(&s.id).is_some()) && at.as_deref().is_none_or(|a| parse_id(a).is_some()),
         Ev::Dir { id, .. } => parse_id(id).is_some(),
         Ev::Renamed { id, .. } | Ev::DestDir { id, .. } => id.as_deref().is_none_or(|i| parse_id(i).is_some()),
         _ => true,
@@ -2078,7 +2117,8 @@ impl Work<'_, '_> {
                     (i.id.map(comp::id_text).as_deref() == Some(want) && !i.is_link()).then_some(i)
                 });
                 match placed {
-                    Some(i) => self.put(Ev::Placed { row: row as u32, id: comp::id_text(i.id.unwrap_or_default()), size: i.size, mtime: i.mtime, replaced: self.laid[row].ask == Ask::Replace, src: None })?,
+                    // Read at its final name: that identity is also where it is now (`at`).
+                    Some(i) => self.put(Ev::Placed { row: row as u32, id: comp::id_text(i.id.unwrap_or_default()), size: i.size, mtime: i.mtime, replaced: self.laid[row].ask == Ask::Replace, src: None, at: Some(comp::id_text(i.id.unwrap_or_default())) })?,
                     None => self.put(Ev::Gone { row: row as u32, name })?,
                 }
             }
@@ -2512,13 +2552,16 @@ impl Work<'_, '_> {
             drop(temp);
             return r;
         }
+        // Its identity at its final name, by the same handle (`Ev::Placed::at`): on FAT and exFAT
+        // the rename moved it (an id there names the entry's place).
+        let at = identity(raw(&temp)).map(comp::id_text);
         drop(temp);
         let id = comp::id_text(ti.id.or(temp_id).unwrap_or_default());
         // The original as it was read, into the placed line: a move deletes it later only when it is
         // still exactly that (COPYW-N-3).
         let src = si.id.map(|sid| SrcStamp { id: comp::id_text(sid), size: si.size, mtime: si.mtime, ctime: si.ctime });
-        let rec = PlacedRec { id: id.clone(), size: ti.size, mtime: ti.mtime, replaced: replace, src: src.clone() };
-        self.put(Ev::Placed { row: i as u32, id, size: ti.size, mtime: ti.mtime, replaced: replace, src })?;
+        let rec = PlacedRec { id: id.clone(), size: ti.size, mtime: ti.mtime, replaced: replace, src: src.clone(), at: at.clone() };
+        self.put(Ev::Placed { row: i as u32, id, size: ti.size, mtime: ti.mtime, replaced: replace, src, at })?;
         dev_pause("after_place");
         if self.plan.mode == "move" {
             return self.finish_move(i, &rec, Some((look, si, hashed)), missing);
@@ -2590,8 +2633,24 @@ impl Work<'_, '_> {
                 Err(Out::NotDone("changed", Some("another file took the name while it was being replaced".into())))
             }
             Err(e) if matches!(e.raw_os_error(), Some(1 | 50 | 87 | 124)) => {
+                // No read-only-ignoring replace there (FAT, exFAT, older servers): the planned
+                // file's read-only mark is cleared through a second handle on it (never a lookup by
+                // name), as the window's copy clears it, and set back when the replace still fails.
+                let cleared = i.attrs & A_READONLY != 0
+                    && reopen(raw(&held), READ_ATTRS | WRITE_ATTRS | SYNC, SHARE_ALL, OPEN_REPARSE).is_ok_and(|w| set_basic(w.as_raw_handle() as HANDLE, 0, i.attrs & !A_READONLY & KEEP_FILE).is_ok());
+                // The classic replace refuses while any handle is open on the old file: let go, and
+                // the file found again only when the replace failed.
                 drop(held);
-                rename_by(raw(temp), folder, target, true).map_err(|e| not_done_io(&e))
+                let r = rename_by(raw(temp), folder, target, true);
+                if r.is_err() && cleared {
+                    // The very file that was cleared (identity, size, time): its mark back.
+                    if let Ok(h) = nt_open(folder, target, READ_ATTRS | WRITE_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS)
+                        && info(raw(&h)).is_ok_and(|now| !now.is_link() && now.id == i.id && now.size == i.size && now.mtime == i.mtime)
+                    {
+                        let _ = set_basic(raw(&h), 0, i.attrs & KEEP_FILE);
+                    }
+                }
+                r.map_err(|e| not_done_io(&e))
             }
             Err(e) => Err(not_done_io(&e)),
         }
@@ -2762,7 +2821,7 @@ impl Work<'_, '_> {
             Err(_) => return Ok(Out::DoneNote("source_kept", "copy_changed")),
         };
         // (A server that gives no ids: the placed line holds zeros, as `id_text` of none.)
-        if !info(raw(&copy)).is_ok_and(|t| !t.is_link() && comp::id_text(t.id.unwrap_or_default()) == placed.id && t.size == placed.size && t.mtime == placed.mtime) {
+        if !info(raw(&copy)).is_ok_and(|t| !t.is_link() && comp::id_text(t.id.unwrap_or_default()) == placed.now_id() && t.size == placed.size && t.mtime == placed.mtime) {
             return Ok(Out::DoneNote("source_kept", "copy_changed"));
         }
         let (sfolder, sname) = match self.source_folder(i) {
@@ -2855,12 +2914,12 @@ impl Work<'_, '_> {
 }
 
 /// A folder `name` in `parent` removed when it is empty, a plain folder, and (when known) the
-/// identity given: opened as itself for deleting, marked deleted on its handle (a folder with
-/// anything in it refuses the mark).
+/// identity given (not on FAT or exFAT, where an identity is a place: `ids_are_places`): opened as
+/// itself for deleting, marked deleted on its handle (a folder with anything in it refuses the mark).
 fn drop_empty_folder(parent: HANDLE, name: &OsStr, want: Option<(u64, [u8; 16])>) -> bool {
     let Ok(h) = nt_open(parent, &units(name), DELETE | LIST | READ_ATTRS | SYNC, SHARE_ALL, FILE_OPEN, DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS) else { return false };
     let Ok(i) = info(raw(&h)) else { return false };
-    if i.attrs & A_REPARSE != 0 || !i.is_dir() || (want.is_some() && i.id != want) || !guard_empty(raw(&h)) {
+    if i.attrs & A_REPARSE != 0 || !i.is_dir() || (want.is_some() && i.id != want && !ids_are_places(raw(&h))) || !guard_empty(raw(&h)) {
         return false;
     }
     guard::delete_by_handle(&h, true).is_ok()
@@ -4144,7 +4203,8 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
         let rows_there = if proven.is_some() { laid.len() } else { 0 };
         for i in (0..rows_there).rev() {
             let Some(p) = &proven else { break };
-            let Some(PlacedRec { id: pid, size, mtime, replaced, .. }) = st[i].placed.clone() else { continue };
+            let Some(placed) = st[i].placed.clone() else { continue };
+            let (pid, now_id, size, mtime, replaced) = (placed.id.clone(), placed.now_id().to_string(), placed.size, placed.mtime, placed.replaced);
             if replaced || st[i].undone.as_deref() == Some("removed") || laid[i].dir {
                 continue;
             }
@@ -4171,8 +4231,13 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
                 Err(ST_NAME_NOT_FOUND) => Some("gone"),
                 Err(ST_SHARING) => Some("in_use"),
                 Err(_) => Some("cannot_open"),
+                // The made file by its identity at its final name (`at`, read after its rename
+                // into place: on FAT and exFAT that is the entry's place, and a file made again or
+                // renamed over it got another one, measured; a line from before has none and is judged
+                // by the temporary file's id, so on a stick it is left), size and time. Never by
+                // name, size and time alone: a look-alike made since is not this run's.
                 Ok(h) => match info(raw(&h)) {
-                    Ok(x) if !x.is_link() && x.attrs & A_REPARSE == 0 && comp::id_text(x.id.unwrap_or_default()) == pid && x.size == size && x.mtime == mtime && x.links == 1 => {
+                    Ok(x) if !x.is_link() && x.attrs & A_REPARSE == 0 && comp::id_text(x.id.unwrap_or_default()) == now_id && x.size == size && x.mtime == mtime && x.links == 1 => {
                         if guard::delete_by_handle(&h, true).is_ok() {
                             None
                         } else {

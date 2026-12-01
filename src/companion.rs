@@ -212,7 +212,7 @@ const DISCARD: core::Cmd = core::Cmd {
 
 const UNDO: core::Cmd = core::Cmd {
     name: "undo",
-    purpose: "Take a copy run back: every file the run made is deleted when it is still exactly as made (its identity, size and time), then every folder it made when it is empty and still that folder (the destination folders it made too). Nothing that was there before the run is touched, and nothing changed since.",
+    purpose: "Take a copy run back: every file the run made is deleted when it is still exactly as made (its identity, size and time; on a FAT or exFAT drive its identity is where its entry sits, so a file renamed since, even back to its name, is left), then every folder it made when it is empty and still that folder (the destination folders it made too). Nothing that was there before the run is touched, and nothing changed since.",
     args: &[RUN_ID_ARG],
     options: &[core::limit(0, 10_000, cw::ITEMS_LIMIT as u64, "How many entries left_alone lists.")],
     examples: &["undo 20261125-101500-3fa2"],
@@ -2692,13 +2692,23 @@ pub enum PlansRefused {
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
-/// Attributes of an open handle (FileAttributeTagInfo).
+/// Attributes of an open handle (FileAttributeTagInfo; FileBasicInfo where the file system does not
+/// answer that query: FAT32 and exFAT answer error 87, some servers 1 or 50).
 fn handle_attrs(h: windows_sys::Win32::Foundation::HANDLE) -> Option<u32> {
-    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, GetFileInformationByHandleEx};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FileAttributeTagInfo, FileBasicInfo, GetFileInformationByHandleEx};
     let mut t = FILE_ATTRIBUTE_TAG_INFO { FileAttributes: 0, ReparseTag: 0 };
     // SAFETY: an open handle and a struct of the size given.
-    let ok = unsafe { GetFileInformationByHandleEx(h, FileAttributeTagInfo, (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) } != 0;
-    ok.then_some(t.FileAttributes)
+    if unsafe { GetFileInformationByHandleEx(h, FileAttributeTagInfo, (&mut t as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32) } != 0 {
+        return Some(t.FileAttributes);
+    }
+    if !matches!(std::io::Error::last_os_error().raw_os_error(), Some(1 | 50 | 87)) {
+        return None;
+    }
+    // SAFETY: plain data, filled by the call.
+    let mut b: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: an open handle and a struct of the size given.
+    let ok = unsafe { GetFileInformationByHandleEx(h, FileBasicInfo, (&mut b as *mut FILE_BASIC_INFO).cast(), size_of::<FILE_BASIC_INFO>() as u32) } != 0;
+    ok.then_some(b.FileAttributes)
 }
 
 /// The data folder's `plans`, made and held: each step from the drive down looked at as itself
