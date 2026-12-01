@@ -104,16 +104,70 @@ pub fn run(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note
     end
 }
 
+/// What a job's start judges about the sources against the destination: nothing (go on), or why
+/// it stops before anything happens. A folder copied into itself would copy its copies, so the
+/// destination may not be a folder source or inside one: by text (`paths::within`, as always),
+/// and by what the folders are (a junction leading into a source, an 8.3 name, a `subst` drive or
+/// another spelling of it), asked as the command line asks (`cli_guard::inside`, by final paths
+/// and identity). Each source costs one look (`disk.stat`); only folder sources that are no link
+/// are judged by identity (a source that is itself a junction is skipped by the walk, never
+/// followed, so what it leads to is no source); the destination is resolved once for all of them
+/// (`DEST_RESOLVED` counts it for the tests), and Pause and Cancel are looked at between sources.
+/// The destination's nearest folder that is there is what is judged (the job may make the rest).
+/// A share is judged by identity only when this logon session has a drive letter mapped to its
+/// server (the guard's rule for a share written `\\server\share`); any other share, or a folder
+/// the guard cannot tell, is judged by its text alone, as before.
+pub fn into_itself(sources: &[PathBuf], dest: &Path, disk: &dyn Disk, ctl: &Control) -> Option<End> {
+    let stopped = |s: &Path| End::Stopped(format!("The destination is inside {}, one of the sources.", paths::shown(s)));
+    let mut folders: Vec<&PathBuf> = Vec::new();
+    for s in sources {
+        if ctl.cancelled() {
+            return Some(End::Cancelled);
+        }
+        if ctl.paused() {
+            return Some(End::Paused);
+        }
+        let Ok(st) = disk.stat(&long(s)) else { continue };
+        if !st.dir {
+            continue;
+        }
+        if paths::within(dest, s) {
+            return Some(stopped(s));
+        }
+        if !st.link {
+            folders.push(s);
+        }
+    }
+    if folders.is_empty() {
+        return None;
+    }
+    use crate::cli_guard as guard;
+    DEST_RESOLVED.with(|n| n.set(n.get() + 1));
+    let there = long(dest).ancestors().find(|a| std::fs::metadata(a).is_ok_and(|m| m.is_dir())).map(Path::to_path_buf)?;
+    let c = guard::check_path(&paths::short(&there), Path::new(""), &guard::NoPlaces).ok()?;
+    let all: Vec<PathBuf> = folders.iter().map(|s| long(s)).collect();
+    if !guard::inside(&c, &all).unwrap_or(false) {
+        return None;
+    }
+    // Inside one of them (the rare case): which one, for the sentence.
+    let s = folders.iter().find(|s| guard::inside(&c, &[long(s)]).unwrap_or(false)).unwrap_or(&folders[0]);
+    Some(stopped(s))
+}
+
+thread_local! {
+    /// How many times a job's start resolved its destination for the identity test, on this
+    /// thread (the tests' count: once per start at most, whatever the number of sources).
+    pub static DEST_RESOLVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn run_job(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note) + Sync)) -> End {
     let (id, sources, dest, mode, verify, scanned, restored) = {
         let j = job.lock().unwrap();
         (j.id, j.sources.clone(), j.dest.clone(), j.mode, j.verify, j.scanned, j.restored)
     };
     // Never into itself: a folder copied into its own subfolder would copy its copies.
-    for s in &sources {
-        if paths::within(&dest, s) && disk.stat(&long(s)).map(|st| st.dir).unwrap_or(false) {
-            return End::Stopped(format!("The destination is inside {}, one of the sources.", paths::shown(s)));
-        }
+    if let Some(end) = into_itself(&sources, &dest, disk, ctl) {
+        return end;
     }
     if !scanned {
         set_live(job, |l| l.phase = Phase::Counting);
