@@ -496,7 +496,7 @@ fn copy_eas(src: HANDLE, dst: HANDLE) -> bool {
     let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
     // SAFETY: an open handle (read-EA access), a status block and a buffer of the size given; the
     // whole list from the start, no list of names asked.
-    let st = unsafe { NtQueryEaFile(src, &mut io, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, false, std::ptr::null(), 0, std::ptr::null(), true) };
+    let st = unsafe { NtQueryEaFile(src, &mut io, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, 0, std::ptr::null(), 0, std::ptr::null(), 1) };
     if st < 0 {
         return false;
     }

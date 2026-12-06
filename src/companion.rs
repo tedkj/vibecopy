@@ -2816,7 +2816,7 @@ fn open_in(held: &Held, name: &[u16], access: u32, disposition: u32, options: u3
 fn mark_deleted(file: &std::fs::File) -> bool {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle};
-    let d = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the open file and a struct of the size given.
     unsafe { SetFileInformationByHandle(file.as_raw_handle() as _, FileDispositionInfo, (&d as *const FILE_DISPOSITION_INFO).cast(), size_of::<FILE_DISPOSITION_INFO>() as u32) != 0 }
 }
