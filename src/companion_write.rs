@@ -1593,11 +1593,6 @@ struct Log {
 }
 
 impl Log {
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn create(c: &OwnFolder, id: &str, attempt: u32) -> Result<Log, Failure> {
-        Log::keyed(c, id, attempt, None)
-    }
-
     fn keyed(c: &OwnFolder, id: &str, attempt: u32, key: Option<MacKey>) -> Result<Log, Failure> {
         let name = format!("{id}.log{attempt}");
         let file = guard::create_shared_at(c.held(), OsStr::new(&name), guard::Share { read: true, ..guard::Share::default() }).map_err(|e| Failure::new("io", "The run's journal could not be made, so nothing was changed.").with_detail(at_words(&e)))?;
