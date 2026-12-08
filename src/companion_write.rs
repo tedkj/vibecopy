@@ -2514,6 +2514,14 @@ impl Work<'_, '_> {
                 drop(temp);
                 return r;
             }
+        } else if self.plan.mode == "move"
+            && let Err(e) = flush_temp(&temp)
+        {
+            // A move deletes the original once the copy is placed: the copy's bytes go to the
+            // drive first, Verify or not (Verify's hash flushed it already).
+            let r = fail(self, not_done_io(&e));
+            drop(temp);
+            return r;
         }
         // The source once more: changed while it was read (or hashed)? A file its cloud client just
         // brought down may have a new change time (its data was written in): size, modified time
@@ -2748,14 +2756,7 @@ impl Work<'_, '_> {
     /// window) and of the copy (flushed, opened again from its handle past the cache at every size,
     /// FS7): Some(same), or None when a stop ended it.
     fn hash_both(&mut self, look: &OwnedHandle, temp: &OwnedHandle, size: u64, cloud: bool) -> std::io::Result<Option<bool>> {
-        use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
-        // SAFETY: the temporary file's open handle (written through it).
-        if unsafe { FlushFileBuffers(raw(temp)) } == 0 {
-            let e = std::io::Error::last_os_error();
-            if !matches!(e.raw_os_error(), Some(1 | 50)) {
-                return Err(e);
-            }
-        }
+        flush_temp(temp)?;
         self.hash_pair(raw(look), SHARE_ALL, size, raw(temp), SHARE_ALL, cloud)
     }
 
@@ -4404,4 +4405,19 @@ pub(crate) fn prune(svc: &Services) {
         };
         let _ = c.prune(&ended, Duration::from_secs(KEEP_DAYS * 86_400));
     }
+}
+
+/// The temporary file's bytes written out of Windows' cache to the drive, through its own handle.
+/// A file system that cannot flush at all (ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED) is let
+/// be, as in the window's copy.
+fn flush_temp(temp: &OwnedHandle) -> std::io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
+    // SAFETY: the temporary file's open handle (written through it), alive for the call.
+    if unsafe { FlushFileBuffers(raw(temp)) } == 0 {
+        let e = std::io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(1 | 50)) {
+            return Err(e);
+        }
+    }
+    Ok(())
 }

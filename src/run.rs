@@ -10,6 +10,11 @@
 //! Failures stay with their file (the job carries on); what stops the whole job is what would
 //! fail every file after it: a full disk, the destination or the source drive gone. Pause stops
 //! inside a file (the part stays and is resumed); cancel removes the part.
+//!
+//! The window copies by path: the person picked the files a moment ago and watches the job. The
+//! command line (`companion_write`) goes by handle at every step instead, since its paths come
+//! from scripts and agents and a saved plan may be applied much later, so nothing on the way can be
+//! swapped for a link in between.
 
 use crate::conflict::{self, Action, Meta};
 use crate::copy::{self, BIG, Control, Copied, Opts, Stat, describe};
@@ -897,7 +902,11 @@ impl Run<'_> {
                     }
                     self.ctl.step()
                 };
-                let r = self.disk.copy(&sl, &tl, Opts { unbuffered: src_now.size >= BIG, resume, flush: self.verify }, &step);
+                // Flushed to the drive when Verify reads it back, and always on a move: the
+                // original is deleted once the copy is placed, so its bytes must be on the disk
+                // first, not only in Windows' cache.
+                let flush = self.verify || self.mode == Mode::Move;
+                let r = self.disk.copy(&sl, &tl, Opts { unbuffered: src_now.size >= BIG, resume, flush }, &step);
                 match r {
                     Ok(Copied::Done) => {
                         self.update(i, |x| x.part = 0);

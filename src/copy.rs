@@ -147,7 +147,8 @@ pub struct Opts {
     /// Carry on with a part a pause left at `dst`.
     pub resume: bool,
     /// Make the drive write the copy out of its cache once its bytes are copied
-    /// (`FlushFileBuffers`, Verify jobs: what Verify then reads back is on the drive, FS7).
+    /// (`FlushFileBuffers`): Verify jobs (what Verify then reads back is on the drive, FS7) and
+    /// every move (the original is deleted once the copy is placed).
     pub flush: bool,
 }
 
@@ -160,15 +161,22 @@ struct Ctx<'a> {
     flush: bool,
 }
 
+/// CopyFile2's progress routine. It runs on the thread that called `copy_file`, inside that call,
+/// so the `Ctx` it is handed is alive and used by nobody else meanwhile.
 unsafe extern "system" fn on_progress(msg: *const windows_sys::Win32::Storage::FileSystem::COPYFILE2_MESSAGE, data: *const core::ffi::c_void) -> i32 {
     use windows_sys::Win32::Storage::FileSystem::*;
+    // SAFETY: `data` is the `pvCallbackContext` `copy_file` passed: a `Ctx` on its stack that
+    // outlives the synchronous CopyFile2 call this routine runs inside. Only shared access is taken.
     let ctx = unsafe { &*(data as *const Ctx) };
+    // SAFETY: CopyFile2 hands a message that is valid for the length of this call.
     let m = unsafe { &*msg };
     if m.Type == COPYFILE2_CALLBACK_STREAM_FINISHED && ctx.flush {
         // The copy's own handle (opened for writing, whatever its attributes). A file system
         // that cannot flush at all (ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED) is let be:
         // Verify's read past the cache still writes the cached pages out first.
+        // SAFETY: the union's `StreamFinished` arm, the one this message type fills.
         let h = unsafe { m.Info.StreamFinished.hDestinationFile };
+        // SAFETY: CopyFile2's own open handle on the copy, valid while this message is handled.
         if unsafe { FlushFileBuffers(h) } == 0 {
             let code = io::Error::last_os_error().raw_os_error().unwrap_or(0);
             if code != 1 && code != 50 {
@@ -178,6 +186,7 @@ unsafe extern "system" fn on_progress(msg: *const windows_sys::Win32::Storage::F
         }
     }
     let done = match m.Type {
+        // SAFETY: the union's `ChunkFinished` arm, the one this message type fills.
         COPYFILE2_CALLBACK_CHUNK_FINISHED => unsafe { m.Info.ChunkFinished.uliTotalBytesTransferred },
         COPYFILE2_CALLBACK_STREAM_STARTED | COPYFILE2_CALLBACK_POLL_CONTINUE => u64::MAX,
         _ => return COPYFILE2_PROGRESS_CONTINUE,
@@ -215,6 +224,8 @@ pub fn copy_file(src: &Path, dst: &Path, opts: Opts, step: &dyn Fn(u64) -> Step)
         pProgressRoutine: Some(on_progress),
         pvCallbackContext: &ctx as *const Ctx as *mut core::ffi::c_void,
     };
+    // SAFETY: two NUL-ended wide paths and the parameters, all alive for the whole call; the
+    // callback context points at `ctx`, which outlives it (CopyFile2 returns only when done).
     let hr = unsafe { CopyFile2(s.as_ptr(), d.as_ptr(), &params) };
     if let Some(code) = ctx.failed.get() {
         return Err(io::Error::from_raw_os_error(code));
@@ -235,6 +246,7 @@ pub fn copy_file(src: &Path, dst: &Path, opts: Opts, step: &dyn Fn(u64) -> Step)
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
     let (f, t) = (wide(from), wide(to));
+    // SAFETY: two NUL-ended wide paths alive for the call.
     if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), 0) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
@@ -244,6 +256,7 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
     let (f, t) = (wide(from), wide(to));
+    // SAFETY (inside `go`): two NUL-ended wide paths alive for each call.
     let go = || if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_REPLACE_EXISTING) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
     match go() {
         Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) && readonly(to) => {
@@ -299,6 +312,7 @@ pub fn copy_dir_attributes(src: &Path, dst: &Path) {
     };
     let keep = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
     let (s, d) = (wide(src), wide(dst));
+    // SAFETY: attribute reads and one write on two NUL-ended wide paths alive for the block.
     unsafe {
         let a = GetFileAttributesW(s.as_ptr());
         if a != INVALID_FILE_ATTRIBUTES && a & keep != 0 {
@@ -335,6 +349,8 @@ pub fn file_id(path: &Path) -> Option<(u64, [u8; 16])> {
         FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, OPEN_EXISTING,
     };
     let w = wide(path);
+    // SAFETY: an open for attributes only, never through a link; two queries into zeroed structs
+    // of the size given; the handle is closed once on every path that opened it.
     unsafe {
         let h = CreateFileW(
             w.as_ptr(),
@@ -414,6 +430,7 @@ pub fn free_space(dir: &Path) -> io::Result<u64> {
         w.insert(w.len() - 1, b'\\' as u16);
     }
     let mut free = 0u64;
+    // SAFETY: a NUL-ended wide path and one out-pointer; the other two are optional (null).
     if unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } == 0 {
         return Err(io::Error::last_os_error());
     }

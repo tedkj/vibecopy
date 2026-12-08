@@ -1,6 +1,6 @@
 // VibeCopy-cli.exe: VibeCopy's command line for scripts and AI agents, a console program beside the
-// window's exe. It previews a copy and reads the window's queue, and prints one JSON document
-// (src/companion.rs). It never opens a window and never copies, moves or deletes anything.
+// window's exe. It previews a copy as a plan, carries out a plan (apply, undo, discard) and reads
+// the window's queue, and prints one JSON document (src/companion.rs). It never opens a window.
 
 fn main() {
     // DLL hardening, first of all, as in the window's exe (VibeLink LINK-1): every DLL loaded from

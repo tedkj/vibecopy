@@ -3,14 +3,15 @@
 //! companion's). One JSON document per command (`cli_core`), every path judged by the family's path
 //! rule before anything opens it (`cli_guard`).
 //!
-//! This round only reads. `plan` works out what copying sources into a folder would do: the
+//! `plan` only reads; `apply`, `resume`, `undo` and `discard` (`companion_write`) carry out a
+//! saved plan or take it back. `plan` works out what copying sources into a folder would do: the
 //! engine's own walk (`scan::scan`, the window's count) over a disk that only lists and looks
 //! (`Look`: every write refused, every folder looked at as itself before it is listed, a deadline
 //! and caps), then each row's target looked at as itself, the conflict rule (`conflict::decide`)
 //! and the "Keep both" name (`conflict::keep_both_name`) as the engine would decide them. Nothing is
 //! made at the destination, not even the destination folder. The plan, row for row with what each
-//! target looked like, is saved in VibeCopy's own data folder under an id (F19) for a later
-//! version's `apply`; this version applies nothing. `queue` reads the window's queue file
+//! target looked like, is saved in VibeCopy's own data folder under an id (F19) for `apply`.
+//! `queue` reads the window's queue file
 //! read-only (`job::read_only`), never through the window's loader, never under its lock.
 //!
 //! One judge (`Judge`) for every path argument: the guard's text test first (`check_path`: a

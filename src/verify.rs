@@ -22,6 +22,8 @@ impl Hasher {
     fn new() -> io::Result<Hasher> {
         use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash};
         let mut h = std::ptr::null_mut();
+        // SAFETY: the system's SHA-256 provider handle, an out-pointer for the new hash handle, and
+        // no object buffer or secret (null with length 0), so CNG allocates the object itself.
         let st = unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut h, std::ptr::null_mut(), 0, std::ptr::null(), 0, 0) };
         if st < 0 {
             return Err(io::Error::other(format!("SHA-256 is not available (NTSTATUS {st:#x})")));
@@ -32,6 +34,7 @@ impl Hasher {
     fn update(&mut self, data: &[u8]) -> io::Result<()> {
         use windows_sys::Win32::Security::Cryptography::BCryptHashData;
         for chunk in data.chunks(u32::MAX as usize) {
+            // SAFETY: a live hash handle (made in `new`) and a slice whose length fits in u32.
             let st = unsafe { BCryptHashData(self.0, chunk.as_ptr(), chunk.len() as u32, 0) };
             if st < 0 {
                 return Err(io::Error::other(format!("hashing failed (NTSTATUS {st:#x})")));
@@ -43,6 +46,7 @@ impl Hasher {
     fn finish(self) -> io::Result<Digest> {
         use windows_sys::Win32::Security::Cryptography::BCryptFinishHash;
         let mut out = [0u8; 32];
+        // SAFETY: a live hash handle and a 32-byte buffer, SHA-256's exact output length.
         let st = unsafe { BCryptFinishHash(self.0, out.as_mut_ptr(), 32, 0) };
         if st < 0 {
             return Err(io::Error::other(format!("hashing failed (NTSTATUS {st:#x})")));
@@ -53,6 +57,7 @@ impl Hasher {
 
 impl Drop for Hasher {
     fn drop(&mut self) {
+        // SAFETY: the hash handle `new` made, destroyed once, here.
         unsafe { windows_sys::Win32::Security::Cryptography::BCryptDestroyHash(self.0) };
     }
 }
@@ -73,19 +78,24 @@ struct Aligned {
 impl Aligned {
     fn new(len: usize) -> Aligned {
         let layout = std::alloc::Layout::from_size_align(len, 4096).unwrap();
-        let ptr = unsafe { std::alloc::alloc(layout) };
+        // SAFETY: the layout's size is never zero (the one caller asks for CHUNK, 4 MB); a null
+        // result is handled below. Zeroed, so every byte `buf` hands out is initialised.
+        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
         if ptr.is_null() {
             std::alloc::handle_alloc_error(layout);
         }
         Aligned { ptr, layout }
     }
     fn buf(&mut self) -> &mut [u8] {
+        // SAFETY: `ptr` is a live allocation of exactly `layout.size()` bytes owned by this value,
+        // borrowed mutably through `&mut self`, and initialised (`alloc_zeroed`).
         unsafe { std::slice::from_raw_parts_mut(self.ptr, self.layout.size()) }
     }
 }
 
 impl Drop for Aligned {
     fn drop(&mut self) {
+        // SAFETY: the allocation `new` made with this very layout, freed once, here.
         unsafe { std::alloc::dealloc(self.ptr, self.layout) };
     }
 }

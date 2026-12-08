@@ -10,7 +10,8 @@ a sensible answer: ask, skip, overwrite, overwrite if older, or keep both. A fil
 plain reason, and the rest of the job carries on; Retry failed tries those again at the end.
 
 Every copy is written under a temporary name first and renamed into place once it is complete,
-so a crash never leaves half a file under the real name and a failed overwrite keeps the old file.
+so an app crash or cancel never leaves half a file under the real name, and a failed overwrite
+keeps the old file.
 Each copy's size and modified time are compared with its original. Turn on Verify and every copy
 is also read back from the drive and compared with its original (SHA-256). A move deletes an
 original only once its copy is in place and checked.
@@ -27,8 +28,8 @@ about 7 MB of memory when idle.
 - Shows the overall progress on its taskbar button.
 - Can be started from the command line: `VibeCopy.exe --to <destination> <files or folders...>`
   queues the job in the window and starts it at once, with the conflict rule you last picked.
-- Has a command line for scripts and AI agents, `VibeCopy-cli.exe`, that previews a copy and
-  reads the queue but copies nothing (see below).
+- Has a command line for scripts and AI agents, `VibeCopy-cli.exe`: it previews a copy as a plan,
+  carries out a plan (`apply`, with `undo` and `discard`) and reads the queue (see below).
 - Doesn't replace Explorer's own copy, doesn't sync folders and doesn't schedule anything.
 
 ## From a script or an AI agent
@@ -227,6 +228,11 @@ And an `apply` of a plan, trimmed the same way:
   says (and with `--move`, the originals it checked).
 - The installer adds a Start menu shortcut and a VibeCopy entry in Explorer's Send to menu.
   Uninstalling removes the app, its command line and both shortcuts; your settings stay, so a reinstall finds them.
+- An entry under Installed apps, in this user's part of the registry
+  (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\VibeCopy`), which uninstalling removes.
+- Only when the command line runs in a shell started as administrator: a small admin-only key,
+  `HKLM\SOFTWARE\VibeCopy\CommandLine` (see above). The uninstaller runs without admin rights and
+  cannot remove it; an administrator can, with `reg delete "HKLM\SOFTWARE\VibeCopy" /f`.
 
 ## Privacy
 

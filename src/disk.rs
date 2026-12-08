@@ -181,6 +181,8 @@ pub struct Faulty {
     drives: Mutex<Vec<std::path::PathBuf>>,
     /// Every file hashed, and whether it was read from the drive (`Disk::hash`'s `from_disk`).
     hashed: Mutex<Vec<(std::path::PathBuf, bool)>>,
+    /// Every copy started (its source), and whether it was to be flushed to the drive (`Opts::flush`).
+    copies: Mutex<Vec<(std::path::PathBuf, bool)>>,
 }
 
 impl Faulty {
@@ -196,6 +198,10 @@ impl Faulty {
     /// The files hashed so far, each with whether it was read from the drive.
     pub fn hashed(&self) -> Vec<(std::path::PathBuf, bool)> {
         self.hashed.lock().unwrap().clone()
+    }
+    /// The copies started so far, each with whether it was to be flushed to the drive.
+    pub fn copies(&self) -> Vec<(std::path::PathBuf, bool)> {
+        self.copies.lock().unwrap().clone()
     }
     /// Make `root` another drive: renames from inside it to outside fail with
     /// ERROR_NOT_SAME_DEVICE, as between two disks.
@@ -226,6 +232,7 @@ fn os(code: i32) -> io::Error {
 
 impl Disk for Faulty {
     fn copy(&self, src: &Path, dst: &Path, opts: Opts, step: &dyn Fn(u64) -> Step) -> io::Result<Copied> {
+        self.copies.lock().unwrap().push((src.to_path_buf(), opts.flush));
         let faults = self.faults(src);
         for f in &faults {
             if let Fault::FailCopy(c) = f {
