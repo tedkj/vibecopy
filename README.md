@@ -134,6 +134,13 @@ two separate queues: neither sees, pauses or resumes the other's. The window's o
 (`VibeCopy.exe --to <folder> <files>`, used by Send To) still queues and starts a job in the window
 at once with the rule last picked there; scripts and agents use `plan` and `apply`.
 
+A background run (`start`) leaves the terminal's job when the job allows it, so it keeps running
+after the terminal closes. `stop <run>` ends it, and a copy it stops waits paused for `resume`. With `--out <file> --overwrite`, the old file is
+gone once the run starts.
+
+`cli_guard.rs`, `cli_core.rs` and `cli_runs.rs` in `src/` are the same files in every VibeWare app,
+byte for byte. Not every app uses every part of them.
+
 A real run, trimmed where it says `...` (the scratch folder it ran in shown as `C:\Work`):
 
 ```text
@@ -227,7 +234,11 @@ And an `apply` of a plan, trimmed the same way:
 - What you copy with the command line: only at the destination a plan names, only what that plan
   says (and with `--move`, the originals it checked).
 - The installer adds a Start menu shortcut and a VibeCopy entry in Explorer's Send to menu.
-  Uninstalling removes the app, its command line and both shortcuts; your settings stay, so a reinstall finds them.
+  Uninstalling removes the app, its command line, the uninstaller, the licence files, both
+  shortcuts and the install folder when nothing else is left in it. Your settings in
+  `%APPDATA%\com.tedkj.vibecopy` and everything in `%LOCALAPPDATA%\com.tedkj.vibecopy` (the queue,
+  the command line's plans, copy runs and background runs) stay, so a reinstall finds them. Delete
+  those folders yourself to remove everything.
 - An entry under Installed apps, in this user's part of the registry
   (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\VibeCopy`), which uninstalling removes.
 - Only when the command line runs in a shell started as administrator: a small admin-only key,
@@ -239,6 +250,10 @@ And an `apply` of a plan, trimmed the same way:
 VibeCopy sends nothing. The one exception is About's "Check this install", and only when you
 press it: it fetches the signed list of published releases from getvibeware.com to check that
 your files match the release.
+
+The check of the files' signatures stays offline, so it does not ask whether the signing
+certificate was revoked. It compares each file with the signed release list instead. An old copy
+of that list can hide that a newer version exists. It cannot make a changed file pass.
 
 ## Download
 
@@ -252,9 +267,13 @@ installer's SHA-256 with the one on the release page:
 Get-FileHash .\VibeCopy_0.2.2-preview_x64-setup.exe
 ```
 
+Builds are not reproducible yet. The hash and the signature show that your download is the
+published file. They do not show that it was built from this source.
+
 ## Building from source
 
-You need a current stable Rust toolchain on Windows (the MSVC target).
+You need Rust on Windows (the MSVC target). `rust-toolchain.toml` pins Rust 1.99.1, and rustup
+picks it up by itself.
 
 ```sh
 cargo build --release --locked
@@ -262,6 +281,13 @@ cargo build --release --locked
 
 The app is then at `target\release\vibecopy.exe`, its command line at
 `target\release\vibecopy-cli.exe`.
+
+The test suites are kept out of this repository. Comments in the code that name a file under
+`tests/` refer to them. Short codes in comments, such as RAB-3, and mentions of SPEC or DECISIONS
+point to the author's own notes, which are not published.
+
+`cargo audit` reports 0 vulnerabilities, and a handful of "unmaintained" notices for crates that
+the UI toolkit (Slint) pulls in. Those have no fixed version upstream yet.
 
 ### Building the installer
 
