@@ -147,7 +147,7 @@ pub struct Opts {
     /// Carry on with a part a pause left at `dst`.
     pub resume: bool,
     /// Make the drive write the copy out of its cache once its bytes are copied
-    /// (`FlushFileBuffers`): Verify jobs (what Verify then reads back is on the drive, FS7) and
+    /// (`FlushFileBuffers`): Verify jobs (what Verify then reads back is on the drive) and
     /// every move (the original is deleted once the copy is placed).
     pub flush: bool,
 }

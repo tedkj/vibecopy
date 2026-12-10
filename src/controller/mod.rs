@@ -117,7 +117,7 @@ pub(crate) struct Entry {
     /// Offered from last time (the note above the list).
     pub restored: bool,
     /// Its parts are taking its new id on a worker: it does not start until that is done, or a
-    /// resumed copy and the renames would both write its parts (review X15CON-13).
+    /// resumed copy and the renames would both write its parts.
     pub renaming: bool,
 }
 
@@ -128,7 +128,7 @@ impl Entry {
 }
 
 /// A drop's mode as `drop_arrived` took it: its drag's, with the New job dialog that drag was
-/// seen over (RRF4-1). `main.rs` only carries it to `dropped`.
+/// seen over. `main.rs` only carries it to `dropped`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DropMode {
     mode: Mode,
@@ -168,16 +168,16 @@ struct SaveNext {
     jobs: Vec<Shared>,
 }
 
-/// A guest's first job id (RI2-5): far above any the owner's queue reaches, so a guest's part
+/// A guest's first job id: far above any the owner's queue reaches, so a guest's part
 /// names (`.vibecopy-<id>-<n>.part`) never meet a part the owner resumes. It fits the window's
 /// `int`.
 pub const GUEST_IDS: u64 = 1_000_000_000;
 
-/// How long a start waits for a queue lock that a program not known to be VibeCopy holds
-/// (RI4-1), before it runs as a guest.
+/// How long a start waits for a queue lock that a program not known to be VibeCopy holds,
+/// before it runs as a guest.
 const QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// A part a guest may remove at its quit (RI4-2): one named after `id`, a guest's own job id
+/// A part a guest may remove at its quit: one named after `id`, a guest's own job id
 /// (`.vibecopy-<id>-<n>.part`), so never a part of the owner's jobs, whose ids stay below
 /// `GUEST_IDS`.
 pub(crate) fn guest_part(id: u64, part: &Path) -> bool {
@@ -186,7 +186,7 @@ pub(crate) fn guest_part(id: u64, part: &Path) -> bool {
 
 /// The queue file's body: every unfinished job, each copied under its own lock and serialized
 /// after it is let go, so the window's refresh and the copy's progress, which take the same
-/// lock, never wait for the JSON of a long item list (review X15CON-12).
+/// lock, never wait for the JSON of a long item list.
 fn encode(next_id: u64, jobs: &[Shared]) -> Option<Vec<u8>> {
     let mut parts: Vec<Vec<u8>> = Vec::new();
     for sh in jobs {
@@ -232,10 +232,10 @@ pub struct App {
     pub(crate) detail: Cell<Option<u64>>,
     pub(crate) form: RefCell<Option<form::Form>>,
     /// The mode of the drag over the window and the dialog it came in over, set when it came in
-    /// (`drag_entered`; RRF2-1, RRF3-1, RRF4-1).
+    /// (`drag_entered`).
     drag: Cell<Option<DropMode>>,
     /// The conflict on screen: job, item and the job's `layout` then (an index from before a
-    /// retry's walk may name another item now, FS1).
+    /// retry's walk may name another item now).
     pub(crate) asking: Cell<Option<(u64, usize, u64)>>,
     pub(crate) confirm: RefCell<Option<Confirm>>,
     pub(crate) toasts: RefCell<Vec<(i32, String, ToastKind, ToastDo)>>,
@@ -260,7 +260,7 @@ pub struct App {
     quitting: Cell<bool>,
     /// The toast that says queue.json cannot be read (it goes once it is read).
     unread_toast: Cell<Option<i32>>,
-    /// The queue lock, held until the saving ends (RI2-5): this VibeCopy owns queue.json.
+    /// The queue lock, held until the saving ends: this VibeCopy owns queue.json.
     queue_lock: RefCell<Option<crate::instance::Lock>>,
     /// The queue lock was not taken (why): this one is a guest. Its copies run, but it never
     /// reads or writes queue.json.
@@ -279,9 +279,9 @@ type Rename = (Shared, usize, PathBuf, PathBuf);
 impl App {
     pub fn new(ui: AppWindow, env: Env, prefs: prefs::Store<Prefs>) -> Rc<App> {
         let (tx, rx) = channel();
-        // One writer of queue.json (RI2-5): the VibeCopy that has the queue lock. Any other runs
+        // One writer of queue.json: the VibeCopy that has the queue lock. Any other runs
         // as a guest (a second instance under a squat, or elevated beside a normal one), and
-        // knows why (RI4-1).
+        // knows why.
         let (queue_lock, guest) = match crate::instance::take_queue(&env.local, QUEUE_WAIT) {
             Ok(l) => (Some(l), None),
             Err(why) => (None, Some(why)),
@@ -369,7 +369,7 @@ impl App {
             self.toast("prefs.json could not be read: the settings are back to their defaults, and the old file will be kept as prefs.json.broken.", ToastKind::Error);
         }
         if let Some(why) = &self.guest {
-            // "Another VibeCopy" only when its holder is one (RI4-1).
+            // "Another VibeCopy" only when its holder is one.
             let first = match why {
                 crate::instance::Guest::Another => "Another VibeCopy has the saved queue.".to_string(),
                 crate::instance::Guest::Held(names) if names.is_empty() => "The saved queue's lock file is in use.".to_string(),
@@ -412,7 +412,7 @@ impl App {
     /// are renamed to it, so they still resume.
     fn take_saved(&self, saved: job::Saved) {
         if saved.dropped > 0 {
-            // IN-VibeCopy-1: never used, and never dropped unsaid.
+            // Items left out of the saved queue: never used, and never dropped unsaid.
             self.toast(
                 format!("The saved queue named places outside its destinations, or was damaged: {} left out. Check the copies it offers.", crate::format::plural(saved.dropped as u64, "item", "items")),
                 ToastKind::Error,
@@ -432,7 +432,7 @@ impl App {
             let renames_before = renames.len();
             if j.id != old {
                 // Its parts are named after the old id, which a job of this session has now
-                // (and may use in the same folder, COR-2): they take the new one.
+                // (and may use in the same folder): they take the new one.
                 let from = format!(".vibecopy-{old}-");
                 for (k, it) in j.items.iter().enumerate() {
                     if let Some(t) = &it.tmp
@@ -449,7 +449,7 @@ impl App {
             return;
         }
         // On a worker per job (the destination may be a share that does not answer: one that
-        // hangs holds back its own job only, review X15RFAMA-2). A part that cannot take its new
+        // hangs holds back its own job only). A part that cannot take its new
         // name is let go (copied from the start), never used under a name that is not its job's.
         // The renames come grouped by job, in order.
         let mut groups: Vec<(u64, Vec<Rename>)> = Vec::new();
@@ -485,7 +485,7 @@ impl App {
 
     /// A queue file that could not be read at start, read again: its jobs are taken in first,
     /// and only then may the queue be written (true: it may now). Still unreadable: nothing is
-    /// written, ever, over jobs this queue does not have (COA-2).
+    /// written, ever, over jobs this queue does not have.
     fn retry_queue(&self) -> bool {
         if !self.saver.blocked.load(Ordering::SeqCst) {
             return false;
@@ -508,22 +508,22 @@ impl App {
     /// Arguments from the command line or a second start (Send To, `--to`).
     pub fn open_args(&self, args: &[OsString]) {
         match crate::cli::parse(args) {
-            // A refused request: its toast is its only record, kept as a "Not added" is (RRF5-1).
+            // A refused request: its toast is its only record, kept as a "Not added" is.
             // An unknown option never gets here from this build's own starts (`main` exits 2 on
             // it first, RH-L2), only from a message something else left in the inbox.
             Err(e) => self.toast(format!("{NOT_ADDED} {e}"), ToastKind::Error),
             Ok(a) if a.sources.is_empty() => {}
             Ok(a) => match a.dest {
                 // Under the Quit question a New job dialog would wait where Quit drops it unsaid,
-                // and its start has already ended: left out, and said, as a drop is (RRF4-3).
+                // and its start has already ended: left out, and said, as a drop is.
                 None if self.ui.get_confirm_open() => self.toast(left_out(&a.sources, "sent", "the Quit question"), ToastKind::Info),
                 // A second Send To while the New job dialog is open joins it, as a drop does,
-                // never replacing the first one's files unsaid (RI7-6), but only in its own mode
-                // (`join_form`, RIN2-1).
+                // never replacing the first one's files unsaid, but only in its own mode
+                // (`join_form`).
                 None if self.form.borrow().is_some() => self.join_form(a.sources, a.mode),
                 None => self.new_job(a.sources, a.mode),
                 // Exact (a trailing dot or space is part of a name); a name text cannot hold is
-                // refused, never rounded to a lookalike (R2-COPY-1, R2-COPY-2).
+                // refused, never rounded to a lookalike.
                 Some(d) => match d.to_str().ok_or_else(|| paths::unreadable(&d)).and_then(paths::normalize) {
                     Err(e) => self.toast(format!("{NOT_ADDED} {e}"), ToastKind::Error),
                     Ok(dest) => {
@@ -536,7 +536,7 @@ impl App {
     }
 
     /// Second starts' messages (`instance::pending`), each taken (`instance::accept`) and then
-    /// opened. A quitting window takes none (RI5-4): each start that sent one withdraws it and
+    /// opened. A quitting window takes none: each start that sent one withdraws it and
     /// runs on its own. False: quitting.
     pub fn inbox(&self, msgs: &[crate::instance::Message]) -> bool {
         if self.quitting.get() {
@@ -553,7 +553,7 @@ impl App {
     /// Files that ask for `mode` while the New job dialog is open (a Send To, a paste whose
     /// clipboard read was still on its way when a Send To opened it, or a drop) join it only
     /// when it does the same, copy or move: their files are moved exactly when they asked to
-    /// move (RIN2-1, RF2-1, RRF2-1). Asking the other, they are left out, and said.
+    /// move. Asking the other, they are left out, and said.
     fn join_form(&self, sources: Vec<PathBuf>, mode: Mode) {
         if mode == self.form_mode() {
             self.form_add_sources(sources);
@@ -563,9 +563,9 @@ impl App {
     }
 
     /// Files dragged over the window (each one's `HoveredFile`, all sent at once as the drag comes
-    /// in): the drag's mode, the New job dialog's when it shows, else copy (RRF2-1), bound to that
-    /// very dialog (RRF4-1). Set at every one, so a drag whose end never came (its source died,
-    /// or its files could not be read at the drop) leaves no mode to the next (RRF3-1).
+    /// in): the drag's mode, the New job dialog's when it shows, else copy, bound to that
+    /// very dialog. Set at every one, so a drag whose end never came (its source died,
+    /// or its files could not be read at the drop) leaves no mode to the next.
     pub fn drag_entered(&self) {
         let over = self.form.borrow().as_ref().map(|f| f.id);
         self.drag.set(Some(match over {
@@ -580,18 +580,18 @@ impl App {
     }
 
     /// A drop came in (its first `DroppedFile`): its mode, its drag's (none seen: copy), taken
-    /// now, so a drag that comes in before `main.rs` acts on this drop cannot change it (RRF3-1).
+    /// now, so a drag that comes in before `main.rs` acts on this drop cannot change it.
     pub fn drop_arrived(&self) -> DropMode {
         self.drag.take().unwrap_or_default()
     }
 
     /// Files dropped on the window, in the mode `drop_arrived` gave them. `main.rs` acts on a drop
     /// a turn of the event loop later, once its batch is in, so a Send To may have opened the
-    /// dialog in between: a drop joins it only in its own mode, the one the user dropped into
-    /// (RRF2-1). That mode counts only in the dialog its drag was seen over, still open; in any
+    /// dialog in between: a drop joins it only in its own mode, the one the user dropped into.
+    /// That mode counts only in the dialog its drag was seen over, still open; in any
     /// other (a drop with no hover of its own after a drag whose end never came, a dialog that
-    /// closed and another that opened) the drop is a copy (RRF4-1). Another dialog on top, even
-    /// over a New job dialog: left out, and said (RRF2-2, RRF3-6).
+    /// closed and another that opened) the drop is a copy. Another dialog on top, even
+    /// over a New job dialog: left out, and said.
     pub fn dropped(&self, paths: Vec<PathBuf>, drop: DropMode) {
         if paths.is_empty() {
             return;
@@ -627,8 +627,8 @@ impl App {
             Ok(Some(clip)) => {
                 // `paste` reads nothing while a dialog is open, so a dialog here opened while the
                 // read was on its way: a Send To's New job dialog, which the paste joins only in
-                // its own mode (RF2-1), or another on top (the conflict question opens by itself
-                // while a job runs), which leaves it out, said (RRF2-2, RRF3-6).
+                // its own mode, or another on top (the conflict question opens by itself
+                // while a job runs), which leaves it out, said.
                 let mode = if clip.cut { Mode::Move } else { Mode::Copy };
                 if let Some(over) = self.dialog_over() {
                     self.toast(left_out(&clip.files, "pasted", &over), ToastKind::Info);
@@ -661,7 +661,7 @@ impl App {
 
     fn remember_dest(&self, dest: &Path) {
         // Kept exactly (picked again, it is the folder): never the cleaned display form, and
-        // never a lossy one (a name text cannot hold is refused before it gets here; R2-COPY-2).
+        // never a lossy one (a name text cannot hold is refused before it gets here).
         let Some(d) = paths::short(dest).to_str().map(str::to_string) else { return };
         self.change_prefs(move |p| {
             p.recent.retain(|r| !paths::same_path(Path::new(r), Path::new(&d)));
@@ -674,7 +674,7 @@ impl App {
     /// right before each write (another instance's changes stay; nothing is written while the
     /// file cannot be read). Absolute, never a toggle: it may go onto more than one read. A
     /// prefs.json found garbled since start (a write kept it aside and wrote these prefs in its
-    /// place) is told at the next change (family sweep 2, C44).
+    /// place) is told at the next change.
     pub(crate) fn change_prefs(&self, f: impl Fn(&mut crate::Prefs) + Send + Sync + 'static) {
         self.prefs.change(Arc::new(f));
         if self.prefs.take_kept_aside() {
@@ -790,7 +790,7 @@ impl App {
             e.renaming
         });
         if renaming == Some(true) {
-            // Said, not left as a silent "queued" (review X15RFAMA-2).
+            // Said, not left as a silent "queued".
             let name = {
                 let j = sh.lock().unwrap();
                 crate::format::elide_middle(&job::what(&j, &j.tally()), 48)
@@ -1078,7 +1078,7 @@ impl App {
     // ---------- quitting ----------
 
     /// The window's close button. Copies running: asked first (they pause and wait for the
-    /// next start). A guest's unfinished copies end with it (nothing of them is saved, RI4-2):
+    /// next start). A guest's unfinished copies end with it (nothing of them is saved):
     /// asked first whether they run or not.
     pub fn close_requested(&self) {
         let guest = self.guest.is_some();
@@ -1134,7 +1134,7 @@ impl App {
         self.env.shell.quit();
     }
 
-    /// A guest's quit (RI4-2): nothing of its jobs is saved, so the parts of its unfinished ones
+    /// A guest's quit: nothing of its jobs is saved, so the parts of its unfinished ones
     /// would stay in their destinations for good, in no queue; they go now, as a discarded
     /// offer's do. Only its own (`guest_part`), never a part of the owner's jobs. Waited for up
     /// to 10 s (a destination that does not answer keeps what it has).
@@ -1166,7 +1166,7 @@ impl App {
 
     /// Leaving (`main`, after the event loop): the queue written, the prefs too, then the saving
     /// ended and the queue lock let go (`stop_saving`). The caller drops the instance event only
-    /// after this (RI4-1), so the lock is never held without the event: a start that finds the
+    /// after this, so the lock is never held without the event: a start that finds the
     /// event gone finds the lock free and owns the queue, never a guest under a false "another
     /// VibeCopy".
     pub fn finish(&self) {
@@ -1190,16 +1190,16 @@ impl App {
             let mut t = self.toasts.borrow_mut();
             match class {
                 // Each request has its own record, however alike two read, and a repeat never
-                // moves the one shown (RRF6-3).
+                // moves the one shown.
                 Some(Kept::NotAdded) => {}
                 // The same problem again: the one kept already says it, in its place.
                 Some(Kept::Problem) if t.iter().any(|x| x.1 == text) => return,
                 _ => t.retain(|x| x.1 != text || kept(&x.1, x.2, x.3).is_some()),
             }
             t.push((id, text, kind, act));
-            // At most 3 on screen, so the column always fits and each one can be dismissed
-            // (RRF5-1). A toast that is its news's only record is never dropped by the cap
-            // (RRF3-4, RRF4-4, RRF6-4): each kind of them (`Kept`) has one place, shown one at a
+            // At most 3 on screen, so the column always fits and each one can be dismissed.
+            // A toast that is its news's only record is never dropped by the cap:
+            // each kind of them (`Kept`) has one place, shown one at a
             // time (`shown_toasts`). The rest are the newest: the oldest good news goes first,
             // then the oldest job error (its row keeps it, with Details). Never the newest.
             let places = [Kept::NotAdded, Kept::Problem].iter().filter(|&&k| t.iter().any(|x| kept(&x.1, x.2, x.3) == Some(k))).count();
@@ -1226,7 +1226,7 @@ impl App {
     }
 
     /// The toast that shows in `k`'s place: the oldest, so they show in the order they came.
-    /// Under the Quit question the newest "Not added" shows instead (RRF6-2): one that came in
+    /// Under the Quit question the newest "Not added" shows instead: one that came in
     /// under it is named there before Quit can end the app, as it comes; the rest are counted.
     fn head(&self, t: &[(i32, String, ToastKind, ToastDo)], k: Kept) -> Option<i32> {
         let mut of = t.iter().filter(|x| kept(&x.1, x.2, x.3) == Some(k));
@@ -1345,7 +1345,7 @@ impl App {
     pub fn reveal(&self, id: u64) {
         let Some(sh) = self.shared(id) else { return };
         let dest = sh.lock().unwrap().dest.clone();
-        // What Explorer cannot open is said now, not handed over to open another folder (C35).
+        // What Explorer cannot open is said now, not handed over to open another folder.
         if let Some(why) = paths::explorer_refuses(&dest) {
             self.open_wait.set(self.next_seq());
             self.toast(why, ToastKind::Error);
@@ -1356,7 +1356,7 @@ impl App {
         self.out.set(self.out.get() + 1);
         let (tx, wake) = self.sender();
         std::thread::spawn(move || {
-            // Not found is "not there"; a look that was refused is unknown, and said (C23).
+            // Not found is "not there"; a look that was refused is unknown, and said.
             let there = match crate::copy::stat(&paths::long(&dest)) {
                 Ok(s) => Ok(s.dir),
                 Err(e) if crate::copy::is_gone(&e) || crate::copy::is_drive_gone(&e) => Ok(false),
@@ -1400,7 +1400,7 @@ impl App {
         }
     }
 
-    /// Another VibeCopy owns queue.json: this one never reads or writes it (RI2-5).
+    /// Another VibeCopy owns queue.json: this one never reads or writes it.
     pub fn is_guest(&self) -> bool {
         self.guest.is_some()
     }
@@ -1426,7 +1426,7 @@ pub(crate) fn folder_name(p: &Path) -> String {
     }
 }
 
-/// What a Send To that asks the other mode than the open New job dialog is told (RIN2-1): its
+/// What a Send To that asks the other mode than the open New job dialog is told: its
 /// files, by the first one's name, were not added, and why.
 pub(crate) fn not_merged(sources: &[PathBuf], mode: Mode) -> String {
     let (what, was, them) = named(sources);
@@ -1444,7 +1444,7 @@ const NOT_ADDED: &str = "Not added:";
 enum Kept {
     /// A request refused or left out.
     NotAdded,
-    /// A problem nothing else keeps (RRF6-4): a paste that could not read the clipboard, a
+    /// A problem nothing else keeps: a paste that could not read the clipboard, a
     /// warning at start, what Open destination found. A job's error is not one: its row and
     /// Details keep it (`ToastDo::Show`).
     Problem,
@@ -1460,8 +1460,8 @@ fn kept(text: &str, kind: ToastKind, act: ToastDo) -> Option<Kept> {
     }
 }
 
-/// A paste or drop left out because `dialog` opened while it was on its way (RRF2-2), or a Send
-/// To under the Quit question (RRF4-3).
+/// A paste or drop left out because `dialog` opened while it was on its way, or a Send
+/// To under the Quit question.
 pub(crate) fn left_out(sources: &[PathBuf], how: &str, dialog: &str) -> String {
     let (what, was, them) = named(sources);
     let again = match how {
@@ -1489,7 +1489,7 @@ pub(crate) fn answers_left(j: &Job) -> bool {
 impl App {
     /// The saving thread finishes what it was asked, then ends, and the queue lock goes with it
     /// (nothing of this app writes queue.json any more). Dropping the app does this; tests do it
-    /// before they remove their folder (a late save put queue.json back; C52).
+    /// before they remove their folder (a late save put queue.json back).
     pub fn stop_saving(&self) {
         if let Ok(mut n) = self.saving.next.lock() {
             n.stop = true;

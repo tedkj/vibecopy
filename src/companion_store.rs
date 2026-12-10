@@ -128,7 +128,7 @@ pub fn mac(key: &MacKey, data: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// A run's record: the plan it was started from (its file's SHA-256), its journal key, the state
-/// its last elevated command left it in (COPYE-N-2: an elevated command takes the run's state from
+/// its last elevated command left it in (an elevated command takes the run's state from
 /// here, never from its head file), and when it was made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunRecord {
@@ -161,7 +161,7 @@ impl RunRecord {
     }
 }
 
-/// Two tags compared in constant time (COPYE-N-3): every byte looked at whatever the first
+/// Two tags compared in constant time: every byte looked at whatever the first
 /// difference.
 pub fn same_tag(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -325,7 +325,7 @@ fn trusted_installer() -> Vec<u8> {
 /// DACL or owner, and the generic write and all.
 const KEY_WRITE_BITS: u32 = 0x2 | 0x4 | 0x20 | 0x0001_0000 | 0x0004_0000 | 0x0008_0000 | 0x4000_0000 | 0x1000_0000;
 /// Rights that let a holder read the values (the journal keys): query, and the generic read,
-/// execute (KEY_EXECUTE is KEY_READ for a key) and all (COPYE-N-4; generic all and write are
+/// execute (KEY_EXECUTE is KEY_READ for a key) and all (generic all and write are
 /// write rights too).
 const KEY_READ_BITS: u32 = 0x1 | 0x8000_0000 | 0x2000_0000 | 0x1000_0000;
 

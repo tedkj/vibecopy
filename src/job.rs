@@ -71,7 +71,7 @@ pub enum How {
     /// The same, checked by SHA-256 too.
     MovedHashed,
     /// Found moved already after a restart: the copy there and the original gone, nothing of it
-    /// checked again (RVCD4-7).
+    /// checked again.
     MovedEarlier,
     /// A folder made.
     Made,
@@ -126,12 +126,12 @@ pub struct Item {
     #[serde(default, with = "serde_path::opt", skip_serializing_if = "Option::is_none")]
     pub renamed: Option<PathBuf>,
     /// A move whose copy is in place; only the original is left to remove. It stays while a
-    /// retried move copies again over its stale copy, until the new copy is in place (RVC2-1).
+    /// retried move copies again over its stale copy, until the new copy is in place.
     #[serde(default, skip_serializing_if = "is_false")]
     pub placed: bool,
     /// With `placed`: the size and time of the original the copy was made from (read at copy
     /// time, not the count's). A retried move copies again over a copy only while it is still
-    /// so, up to the replace itself (RVA12, RVC2-1); a queue saved without it keeps both files
+    /// so, up to the replace itself; a queue saved without it keeps both files
     /// rather than guess.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<crate::conflict::Meta>,
@@ -142,7 +142,7 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub there: Option<crate::conflict::Meta>,
     /// The count could not read it (a folder it could not list, or a picked item it could not
-    /// look at), so what is in it is not known (FS1). A run reads it again before anything is
+    /// look at), so what is in it is not known. A run reads it again before anything is
     /// made for it (`scan::rewalk`); it is never made empty and called done.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unwalked: bool,
@@ -175,7 +175,7 @@ pub struct Live {
     /// The file being worked on (relative, as shown).
     pub current: String,
     /// Its index in the job's items: the list marks that row (two names that show alike are
-    /// still two rows; review 2, R2-COPY-5).
+    /// still two rows).
     pub item: Option<usize>,
     /// Bytes of it copied so far.
     pub cur_done: u64,
@@ -224,7 +224,7 @@ pub struct Job {
     /// done instead of doing them again (`run`).
     #[serde(skip)]
     pub restored: bool,
-    /// Bumped when items are put in between others (a retry's walk, FS1): an index taken before
+    /// Bumped when items are put in between others (a retry's walk): an index taken before
     /// may name another item now (the open question checks it).
     #[serde(skip)]
     pub layout: u64,
@@ -337,13 +337,13 @@ pub struct Saved {
     pub next_id: u64,
     pub jobs: Vec<Job>,
     /// Items left out as read back: they named a place outside their destination, or were
-    /// damaged (`sound`, IN-VibeCopy-1). The app says so.
+    /// damaged (`sound`). The app says so.
     #[serde(skip)]
     pub dropped: usize,
 }
 
 /// A job read back from queue.json may be acted on only as far as it names places the app
-/// made (IN-VibeCopy-1: a same-user tamper, or damage). Its destination and sources are full
+/// made (a same-user tamper, or damage). Its destination and sources are full
 /// paths. Each item's `rel` is plain names (`paths::plain_rel`); its part (`tmp`) and "Keep
 /// both" name (`renamed`) lie under the destination by plain names, a part with the app's part
 /// name (`.vibecopy-<id>-<n>[-<k>].part`); a top item names its source: one of the job's, or
@@ -363,7 +363,7 @@ fn sound_item(j: &Job, it: &Item) -> bool {
     let src_ok = match (&it.src, it.depth) {
         (None, 0) => false,
         (None, _) => true,
-        // One of the job's sources, or below one by plain names (RIN2-6): `D:\Photos\..\x` is
+        // One of the job's sources, or below one by plain names: `D:\Photos\..\x` is
         // not inside `D:\Photos`, though its text begins so.
         (Some(s), _) => s.is_absolute() && j.sources.iter().any(|x| paths::same_path(s, x) || paths::below(s, x).is_some_and(|r| paths::plain_rel(&r))),
     };
@@ -387,7 +387,7 @@ fn keep_sound(j: &mut Job) -> usize {
     gone
 }
 
-/// The queue file's jobs for showing only (the command line's `queue`, F16): parsed, and what the
+/// The queue file's jobs for showing only (the command line's `queue`): parsed, and what the
 /// window would not take back (`sound_job`, `keep_sound`) left out and counted in `dropped`. Unlike
 /// `load`, nothing is renamed aside, no state is changed (a job saved as running stays so) and no
 /// id is handed out: the file is the window's, and this never writes it. Err: it does not parse.
@@ -429,7 +429,7 @@ pub fn load(path: &Path) -> Loaded {
     };
     match serde_json::from_slice::<Saved>(&bytes) {
         Ok(mut s) => {
-            // Only what names places the app made is used (IN-VibeCopy-1).
+            // Only what names places the app made is used.
             let mut dropped = 0;
             s.jobs.retain(|j| {
                 let ok = sound_job(j);
@@ -445,7 +445,7 @@ pub fn load(path: &Path) -> Loaded {
             // Unfinished work comes back paused: it is offered, never started by itself.
             for j in &mut s.jobs {
                 // Only a job saved while its worker ran can be behind the disk; every other
-                // state is written after its worker ended, exactly (COR-1).
+                // state is written after its worker ended, exactly.
                 j.restored = j.state == State::Running;
                 if matches!(j.state, State::Queued | State::Running | State::Waiting) {
                     j.state = State::Paused;
@@ -455,8 +455,8 @@ pub fn load(path: &Path) -> Loaded {
                     if it.state == ItemState::Conflict && it.answer.is_some() {
                         it.state = ItemState::Pending;
                     }
-                    // A folder that could not be listed, from a queue written before the flag
-                    // (FS1): the same as one with it.
+                    // A folder that could not be listed, from a queue written before the flag:
+                    // the same as one with it.
                     if it.dir && matches!(it.state, ItemState::Failed { stage: Stage::Read, .. }) {
                         it.unwalked = true;
                     }
@@ -487,7 +487,7 @@ pub struct Saver {
     /// Held while writing; holds the number of the newest queue written.
     write: Arc<Mutex<u64>>,
     pub blocked: Arc<std::sync::atomic::AtomicBool>,
-    /// A guest's saver (RI2-5): another VibeCopy owns the queue file, so this one never writes it.
+    /// A guest's saver: another VibeCopy owns the queue file, so this one never writes it.
     guest: bool,
 }
 
@@ -496,7 +496,7 @@ impl Saver {
         Saver { path, pending: Default::default(), write: Default::default(), blocked: Default::default(), guest: false }
     }
 
-    /// A saver that never writes `path` (a guest's, RI2-5): the VibeCopy with the queue lock is
+    /// A saver that never writes `path` (a guest's): the VibeCopy with the queue lock is
     /// its only writer.
     pub fn guest(path: PathBuf) -> Saver {
         Saver { guest: true, ..Saver::new(path) }

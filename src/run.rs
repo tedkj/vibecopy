@@ -62,11 +62,11 @@ pub const NOT_WHOLE: &str = "The copy is not whole";
 pub const TIME_DIFFERS: &str = "The copy's modified time does not match the original's";
 pub const MISMATCH: &str = "The copy does not match the original (SHA-256)";
 pub const SAME_FILE: &str = "Already there: it is the same file";
-/// Retry of a move whose copy was changed since it was made (FEA1).
+/// Retry of a move whose copy was changed since it was made.
 pub const COPY_CHANGED: &str = "The copy was changed since it was made, so both files were kept: the original was not removed and the copy was not replaced";
 pub const FOLDER_IN_WAY: &str = "A folder of that name is already there";
 pub const FILE_IN_WAY: &str = "A file of that name is in the way";
-/// Another copy took this file's temporary name just then (RI5-1); Retry picks the next one.
+/// Another copy took this file's temporary name just then; Retry picks the next one.
 pub const PART_BUSY: &str = "Busy elsewhere: another copy took its temporary name just then. Retry it";
 
 struct Run<'a> {
@@ -86,7 +86,7 @@ struct Run<'a> {
     twins: Vec<Option<u32>>,
     groups: HashMap<u32, Vec<usize>>,
     /// The items whose place could be a "Keep both" name (their name ends in " (n)") or is one
-    /// (`renamed`), by the place's `path_key` (X15R2A-1). With `groups` this finds every item
+    /// (`renamed`), by the place's `path_key`. With `groups` this finds every item
     /// of the job that goes where another one does, without a map of every item's place.
     named: BTreeMap<paths::Key, Vec<usize>>,
     /// The app was told about a conflict in this run (once is enough: it finds the rest).
@@ -104,7 +104,7 @@ pub fn run(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note
     let end = run_job(job, disk, ctl, note);
     // The run ended (a crash never gets here): the queue saved from now on is what the job
     // holds, so the next run goes by the usual rules, as it would after a clean quit and a
-    // restart (review RVCD4-7).
+    // restart.
     job.lock().unwrap().restored = false;
     end
 }
@@ -227,7 +227,7 @@ fn run_job(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note
         note(Note::Walked);
     }
     // What the count could not read and a retry put back in line: read now, before anything
-    // is made for it (FS1).
+    // is made for it.
     if !rewalk(job, disk, ctl, note) {
         return if ctl.cancelled() { End::Cancelled } else { End::Paused };
     }
@@ -296,7 +296,7 @@ fn run_job(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note
     End::Finished
 }
 
-/// FS1: every item the count could not read (`Item::unwalked`) that is pending again (Retry
+/// Every item the count could not read (`Item::unwalked`) that is pending again (Retry
 /// failed) is read again; what is in it joins the list right after it, in walk order. One that
 /// still cannot be read fails again, with nothing made. False when the brakes stopped it (the
 /// list is then as it was).
@@ -455,7 +455,7 @@ impl Run<'_> {
         group.into_iter().chain(named).flatten().any(|&k| k != i && what(&j.items[k]) && paths::same_path(&self.target_in(j, k), place))
     }
 
-    /// Another file of this job has its copy at `target` (X15WFS-1, X15R2A-1): done as a copy
+    /// Another file of this job has its copy at `target`: done as a copy
     /// or a move, or a move whose copy is placed and whose original is left.
     fn job_copy_there(&self, i: usize, target: &Path) -> bool {
         let j = self.job.lock().unwrap();
@@ -675,7 +675,7 @@ impl Run<'_> {
     }
 
     /// Copy item `i` into place. `recopy`: a retried move copies again over its own stale copy,
-    /// made from an original of this size and time (RVC2-1); it replaces the copy only while it
+    /// made from an original of this size and time; it replaces the copy only while it
     /// is still as made, else both stay. The item keeps `placed` and `made` until the new copy
     /// is in place, so a copy again that does not finish is decided on the copy again next time.
     fn copy_file(&mut self, i: usize, it: &crate::job::Item, target: PathBuf, policy: conflict::Policy, recopy: Option<Meta>) -> Result<(), Stop> {
@@ -691,7 +691,7 @@ impl Run<'_> {
                 if self.restored && self.mode == Mode::Move && copy::is_gone(&e) {
                     let mut places = vec![it.renamed.clone().unwrap_or_else(|| target.clone())];
                     // A "Keep both" name: by the rule or the answer, or because another file of
-                    // the job goes to the same place (X15R2A-3: it is kept beside that one
+                    // the job goes to the same place (it is kept beside that one
                     // whatever the rule).
                     let shared = self.twins[i].is_some() || self.other_at(&self.job.lock().unwrap(), i, &target, |_| true);
                     if policy == conflict::Policy::KeepBoth || it.answer == Some(conflict::Choice::KeepBoth) || shared {
@@ -739,7 +739,7 @@ impl Run<'_> {
             x
         };
         // What is at the target decides where the copy goes. An overwrite remembers the file it
-        // was decided on (FS11: it is looked at again right before the replace).
+        // was decided on (it is looked at again right before the replace).
         let mut decided_on: Option<Meta> = None;
         let place = match self.disk.stat(&long(&target)) {
             Err(e) if copy::is_gone(&e) => Place::New(target.clone()),
@@ -778,13 +778,13 @@ impl Run<'_> {
                         Action::KeepBoth
                     }
                 } else if self.job_copy_there(i, &target) {
-                    // X15WFS-1, X15R2A-1: another file of this job put its copy here (a case
+                    // Another file of this job put its copy here (a case
                     // twin, the same name from another folder, or one kept under this name). It
                     // is never replaced, or skipped or asked about as if it were a file that was
                     // there: this one gets a "Keep both" name.
                     Action::KeepBoth
                 } else {
-                    // APA2: an Overwrite answer is about the file the question showed. One saved
+                    // An Overwrite answer is about the file the question showed. One saved
                     // there before the answer came (hours later, or across a restart: the queue
                     // keeps the answer) is asked about again, never replaced unseen.
                     let now = Meta { size: st.size, mtime: st.mtime };
@@ -803,7 +803,7 @@ impl Run<'_> {
                         let fresh = it.state != ItemState::Conflict;
                         self.update(i, |x| {
                             x.state = ItemState::Conflict;
-                            // A stale answer (APA2) is gone with the file it was about.
+                            // A stale answer is gone with the file it was about.
                             x.answer = None;
                             x.there = Some(Meta { size: st.size, mtime: st.mtime });
                             x.size = src_now.size;
@@ -933,7 +933,7 @@ impl Run<'_> {
                     Err(e) => {
                         // A fresh copy refused because the name is there made nothing: the part
                         // is another copy's, made between `tmp_name`'s look and this create (two
-                        // guests count their ids alike, RI5-1), and is left as it is.
+                        // guests count their ids alike), and is left as it is.
                         let theirs = !resume && copy::exists_error(&e);
                         if !theirs {
                             let _ = self.disk.remove_file(&tl);
@@ -976,14 +976,14 @@ impl Run<'_> {
         }
         set_live(self.job, |l| l.phase = Phase::Copying);
 
-        // FS11: the overwrite was decided on the file that was there then (by "Overwrite if
+        // The overwrite was decided on the file that was there then (by "Overwrite if
         // older", or an answer about that file). One saved there since is decided on again,
         // never replaced unasked; the whole, checked copy stays for the new answer.
         if let (Place::Over(p), Some(was)) = (&place, decided_on) {
             match self.disk.stat(&long(p)) {
                 Ok(now) if !now.dir && now.size == was.size && now.mtime == was.mtime => {}
                 Err(e) if copy::is_gone(&e) => {}
-                // The job's own stale copy, saved since (RVC2-1): it is the user's now.
+                // The job's own stale copy, saved since: it is the user's now.
                 Ok(now) if !now.dir && recopy.is_some() => {
                     let _ = self.disk.remove_file(&tl);
                     self.update(i, |x| {
@@ -1108,7 +1108,7 @@ impl Run<'_> {
         // Both sides at once (two reads in flight, two cores hashing): about twice as fast as
         // one after the other, measured.
         let (a, b) = std::thread::scope(|s| {
-            // The copy is read from the drive, past Windows' cache (FS7).
+            // The copy is read from the drive, past Windows' cache.
             let other = s.spawn(|| self.disk.hash(tl, true, self.ctl, &|_| {}));
             let a = self.disk.hash(sl, false, self.ctl, &|_| {});
             (a, other.join().unwrap_or_else(|_| Err(std::io::Error::other("the check stopped"))))
@@ -1124,7 +1124,7 @@ impl Run<'_> {
 
     /// Item `i`'s free "Keep both" name beside `target`, and the ones already there on the way
     /// to it (`a (2).txt`, `a (3).txt`, …, in order). A name another item of the job goes to is
-    /// not free either, there yet or not (X15R2A-1): no later file of the job lands on it.
+    /// not free either, there yet or not: no later file of the job lands on it.
     fn keep_both(&self, i: usize, target: &Path) -> (PathBuf, Vec<PathBuf>) {
         let parent = target.parent().unwrap_or(Path::new("")).to_path_buf();
         let taken = std::cell::RefCell::new(Vec::new());
@@ -1143,7 +1143,7 @@ impl Run<'_> {
 
     /// A moved item's copy is at `p`: its size and time are those of the original it was made
     /// from (`made`), or without that record the item's from the count (its original is gone,
-    /// there is nothing left to compare it with; RVC2-2).
+    /// there is nothing left to compare it with).
     fn in_place(&self, it: &crate::job::Item, p: &Path) -> bool {
         let m = it.made.unwrap_or(Meta { size: it.size, mtime: it.mtime });
         self.disk.stat(&long(p)).is_ok_and(|t| !t.dir && self.as_made(&t, m))
@@ -1151,7 +1151,7 @@ impl Run<'_> {
 
     /// A placed move whose original `e` says is gone: how it is done, if it is (`finish_move`).
     /// Its copy still as made was checked when it was placed; any copy there, read back from a
-    /// queue older than the disk, was not (RVC3-2, RVCD4-7).
+    /// queue older than the disk, was not.
     fn moved_before(&self, e: &std::io::Error, it: &crate::job::Item, target: &Path, tl: &Path) -> Option<How> {
         if !copy::is_gone(e) || self.halt_for(e, it.path()).is_some() {
             None
@@ -1165,7 +1165,7 @@ impl Run<'_> {
     }
 
     /// A copy `t` is still as it was made from an original of `m`'s size and time: the same
-    /// size, and a time within the slack (a same-size save is caught by its time; RVC2-3).
+    /// size, and a time within the slack (a same-size save is caught by its time).
     fn as_made(&self, t: &Stat, m: Meta) -> bool {
         t.size == m.size && t.mtime.abs_diff(m.mtime) <= self.slack
     }
@@ -1225,7 +1225,7 @@ impl Run<'_> {
     /// A retried move whose copy is already in place: the copy is checked against the original
     /// again (as if just made), then the original goes. A copy that no longer matches is copied
     /// again over only while it is still as it was made (or gone); one changed since is kept,
-    /// also when that happens while it is copied again (RVC2-1).
+    /// also when that happens while it is copied again.
     fn finish_move(&mut self, i: usize, it: &crate::job::Item, target: &Path, policy: conflict::Policy) -> Result<(), Stop> {
         let sl = long(it.path());
         let tl = long(target);
@@ -1235,8 +1235,8 @@ impl Run<'_> {
             // the two steps): the move is done. Read back from a queue older than the disk, the
             // copy may be a copy again whose record of what it was made from was not saved yet
             // (the app stopped between it and the removal): one there is the move done too
-            // (RVC3-2; nothing is deleted here). Nothing of that copy was checked then, and its
-            // row says so (RVCD4-7).
+            // (nothing is deleted here). Nothing of that copy was checked then, and its
+            // row says so.
             Err(e) => {
                 if let Some(how) = self.moved_before(&e, it, target, &tl) {
                     self.update(i, |x| {
@@ -1247,7 +1247,7 @@ impl Run<'_> {
                     return Ok(());
                 }
                 // Its drive away: the whole job's problem, and the item stays placed, so the next
-                // try decides on the copy again (RVC3-1: cleared here, a later Retry went
+                // try decides on the copy again (cleared here, a later Retry went
                 // through the job's policy and could copy over an edited copy).
                 if let Some(why) = self.halt_for(&e, it.path()) {
                     return Err(Stop::Halt(why));
@@ -1276,9 +1276,9 @@ impl Run<'_> {
                 self.remove_original(i, &sl, &tl, &ev)
             }
             Err(_) => {
-                // Decided on the copy, never on the original (RVA12, RVA13): a copy that is no
+                // Decided on the copy, never on the original: a copy that is no
                 // longer as it was made is the user's work now, not the job's to replace, so both
-                // stay, whatever the original did (FEA1). Without a record of how it was made (a
+                // stay, whatever the original did. Without a record of how it was made (a
                 // queue saved before it was kept) both stay too, rather than guess.
                 match self.disk.stat(&tl) {
                     Ok(t) if !t.dir && !it.made.is_some_and(|m| self.as_made(&t, m)) => {
@@ -1294,7 +1294,7 @@ impl Run<'_> {
                 // The copy is still as it was made (the original changed since), or it is gone:
                 // copy it again, over the stale copy (it is this job's own) while it stays as
                 // made. Never a standing Overwrite answer: a copy again that does not finish
-                // leaves the item as it was, and the next try decides on the copy again (RVC2-1).
+                // leaves the item as it was, and the next try decides on the copy again.
                 self.copy_file(i, it, target.to_path_buf(), policy, it.made)
             }
         }

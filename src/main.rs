@@ -17,7 +17,7 @@ use vibecopy::taskbar::{Bar, Taskbar};
 
 /// The real release-list fetcher (WinHTTP), the exe's alone: it is in no test build, not the
 /// lib's, not the integration tests', not this exe's own unit tests', so no test can go online
-/// (review RAB-2; tests/pe.rs checks this line).
+/// (tests/pe.rs checks this line).
 #[cfg(not(test))]
 mod net;
 
@@ -70,7 +70,7 @@ impl Shell for WindowsShell {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
-    // DLL hardening, first of all (VibeLink LINK-1): every DLL loaded from here on comes from
+    // DLL hardening, first of all: every DLL loaded from here on comes from
     // System32, never from the exe's own folder (the per-user install folder, which an elevated
     // VibeCopy runs from too). The static imports are covered by the link flag
     // /DEPENDENTLOADFLAG:0x800 (build.rs).
@@ -80,7 +80,7 @@ fn main() -> Result<(), slint::PlatformError> {
         SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     }
     // No Windows "No Disk" box: a file call on an empty card reader or drive gets its error back
-    // instead of a modal box (review fix-popup, RX1). tests/pe.rs checks this block comes next.
+    // instead of a modal box. tests/pe.rs checks this block comes next.
     // SAFETY: a process-wide setting with a valid flag, the bits already set kept.
     unsafe {
         use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SEM_FAILCRITICALERRORS, SetErrorMode};
@@ -106,14 +106,14 @@ fn main() -> Result<(), slint::PlatformError> {
         name = format!("{name}.dev");
     }
     // The probe hands back the value it was asked about, and `main` goes on with that one only: the
-    // old binding is gone (`dev_probe`, review RRF-2).
+    // old binding is gone (`dev_probe`).
     #[cfg(feature = "dev-hooks")]
     let paths = dev_probe(paths);
     let inbox = paths.local_data.join("inbox");
     let cwd = std::env::current_dir().unwrap_or_default();
     let args: Vec<OsString> = vibecopy::cli::resolve(&raw, &cwd);
     let mut inst = match instance::claim(&name, &inbox, &args) {
-        // At once, with the code the window reads if it looks after this exit (RF2-2).
+        // At once, with the code the window reads if it looks after this exit.
         Start::Second(code) => std::process::exit(code),
         Start::First(i) => i,
     };
@@ -148,10 +148,10 @@ fn main() -> Result<(), slint::PlatformError> {
     app.inbox(&instance::pending(&inbox));
 
     // A second start (Send To, --to, a double click): its files, and this window to the front.
-    // Taken only by a window that is not quitting (RI5-4): otherwise, or once the event loop has
+    // Taken only by a window that is not quitting: otherwise, or once the event loop has
     // ended, the message stays and its start runs on its own. A start whose message the window
-    // did not take listens as the first one only once it owns the queue (RI6-2, decided inside
-    // `on_signal`, RI7-2); beside a window that still has it, it runs deaf, as a guest.
+    // did not take listens as the first one only once it owns the queue (decided inside
+    // `on_signal`); beside a window that still has it, it runs deaf, as a guest.
     {
         let inbox = inbox.clone();
         inst.on_signal(!app.is_guest(), move || {
@@ -171,11 +171,11 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     // Files dragged in from Explorer: highlight while they hover, take them on drop, in the mode
-    // of the dialog they were dragged into (RRF2-1).
+    // of the dialog they were dragged into.
     let dropped: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
     // The window opens at its preferred size; on a small or highly scaled screen that runs past
     // the taskbar, so the first window event once it is on screen fits it into the monitor's work
-    // area (X15A11Y-3), once (a start minimized waits until the window is restored).
+    // area, once (a start minimized waits until the window is restored).
     let fitted = std::cell::Cell::new(false);
     {
         let (weak, dropped) = (ui.as_weak(), dropped.clone());
@@ -198,7 +198,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 WindowEvent::DroppedFile(path) => {
                     // One event per file: collect them, act once the batch is in, in the mode the
-                    // drop came in with (RRF3-1).
+                    // drop came in with.
                     let first = dropped.borrow().is_empty();
                     dropped.borrow_mut().push(path.clone());
                     if first {
@@ -224,7 +224,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let ran = slint::run_event_loop_until_quit();
     let _ = ui.hide();
     APP.with(|a| *a.borrow_mut() = None);
-    // Let go in the reverse order of taking (RI4-1): the queue written and its lock let go
+    // Let go in the reverse order of taking: the queue written and its lock let go
     // first, then the instance event.
     app.finish();
     drop(inst);
@@ -240,7 +240,7 @@ fn hwnd_of(w: &slint::winit_030::winit::window::Window) -> Option<isize> {
     }
 }
 
-/// Live checks only (review RRE-5, RRF-2): with VIBECOPY_DEV_PROBE set, `main` writes the
+/// Live checks only: with VIBECOPY_DEV_PROBE set, `main` writes the
 /// app's data folders, one a line on stdout, and ends (exit 0) right after the dev home, before
 /// any of them is used and before any window. Else it hands back the value it was given,
 /// unchanged, and `main` goes on with it (`let paths = dev_probe(paths);`), so the folders the

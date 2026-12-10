@@ -1,4 +1,4 @@
-//! VibeCopy-cli.exe, VibeCopy's command line for scripts and AI agents (contract 2, family rule F5:
+//! VibeCopy-cli.exe, VibeCopy's command line for scripts and AI agents (contract 2:
 //! the window already has a `cli.rs`, its own `--to` and Send To start line, so this module is the
 //! companion's). One JSON document per command (`cli_core`), every path judged by the family's path
 //! rule before anything opens it (`cli_guard`).
@@ -10,7 +10,7 @@
 //! and caps), then each row's target looked at as itself, the conflict rule (`conflict::decide`)
 //! and the "Keep both" name (`conflict::keep_both_name`) as the engine would decide them. Nothing is
 //! made at the destination, not even the destination folder. The plan, row for row with what each
-//! target looked like, is saved in VibeCopy's own data folder under an id (F19) for `apply`.
+//! target looked like, is saved in VibeCopy's own data folder under an id for `apply`.
 //! `queue` reads the window's queue file
 //! read-only (`job::read_only`), never through the window's loader, never under its lock.
 //!
@@ -460,7 +460,7 @@ pub struct Services {
     /// file of 4 GB or more.
     pub file_system: FsFn,
     /// A file's or folder's identity as itself (`copy::file_id`): the plan binds each target seen
-    /// and each source root by it (F19).
+    /// and each source root by it.
     pub id: IdFn,
     /// The servers of this logon session with a drive letter mapped (`cli_guard::session_servers`).
     pub connected: Box<dyn Fn() -> Vec<String> + Send + Sync>,
@@ -574,7 +574,7 @@ impl Places for SessionPlaces<'_> {
 }
 
 /// The servers a caller's own path arguments name (`\\server\share\...`): plan takes a share the
-/// caller typed as the window's destination box takes it (F13 for writers, at parity), and apply
+/// caller typed as the window's destination box takes it (for writers, at parity), and apply
 /// takes the servers its plan names (that plan's own paths, re-judged). Device and verbatim
 /// spellings name no server here; the path rule refuses them on their own (`@SSL`, a port, a pipe).
 pub(crate) fn typed_servers<'a>(texts: impl Iterator<Item = &'a OsStr>) -> Vec<String> {
@@ -635,7 +635,7 @@ pub fn look(p: &Path) -> std::io::Result<Looked> {
 /// (FILE_FLAG_OPEN_REPARSE_POINT: a folder that became a link since its look is not followed, its
 /// listing fails), page by page (`FileIdExtdDirectoryInfo`, else `FileIdBothDirectoryInfo` where the
 /// file system has no 128-bit ids): nothing in it is opened, so no placeholder is fetched, and each
-/// entry carries its file id for the plan (F19), until `each` says stop.
+/// entry carries its file id for the plan, until `each` says stop.
 pub fn list_dir(dir: &Path, each: &mut dyn FnMut(Listed) -> bool) -> std::io::Result<()> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -1083,7 +1083,7 @@ pub fn line(p: &core::Parsed) -> Result<Line, core::Usage> {
 fn body(l: Line, call: &Call, svc: &Services) -> core::Outcome<J> {
     // A dev-hooks build without its dev home answers help and version only: every other command
     // reads or writes VibeCopy's own folders (a stop marker, a settled run file), never the real
-    // profile's (COPYW-N-11).
+    // profile's.
     if svc.writes_refused && !matches!(l, Line::Core) {
         return core::Outcome::fail(Failure::refused("This is a test build started without its dev home, so it does nothing but help and version.", "dev_home"));
     }
@@ -1667,7 +1667,7 @@ fn detached(l: &Line, call: &Call, svc: &Services) -> core::Outcome<J> {
     out
 }
 
-/// A dead copy's run settled (F22, `cli_runs::settle`): the file rewritten `interrupted`; its copy
+/// A dead copy's run settled (`cli_runs::settle`): the file rewritten `interrupted`; its copy
 /// run waits (history says interrupted: resume or discard).
 fn settle_dead(cfg: &runs::Config, host: &RunHost, id: &str) -> Option<runs::Settle> {
     let rewrite = |rf: &runs::RunFile| -> runs::Settled {
@@ -1782,8 +1782,8 @@ fn runs_cmd(limit: usize, call: &Call, svc: &Services) -> core::Outcome<J> {
 
 /// `--exclude` patterns: plain globs (`*`, `?`, `**`), matched case-blind against a name (a
 /// pattern without `\`) or the whole relative path (one with `\`). Matched as a set of positions
-/// in the pattern, one machine word per 64 positions, moved forward one character at a time
-/// (COPY-N-1): the work per character is a few operations per word, never a table, never a
+/// in the pattern, one machine word per 64 positions, moved forward one character at a time:
+/// the work per character is a few operations per word, never a table, never a
 /// backtrack, and nothing is allocated per name. The patterns of one plan may hold at most
 /// `MAX_PATTERN_WORDS` words together (`pattern_too_costly` otherwise, decided before anything is
 /// looked at), so no character costs more than that, whatever the patterns are.
@@ -2014,7 +2014,7 @@ struct Walked {
     /// listed at all).
     left_out: u64,
     /// Each listed file's and folder's id on its volume (verbatim path), from the listing: the
-    /// plan binds each row's source by it (F19).
+    /// plan binds each row's source by it.
     ids: HashMap<PathBuf, [u8; 16]>,
 }
 
@@ -2139,7 +2139,7 @@ impl Disk for Look<'_> {
         let mut online = Vec::new();
         let mut ids: Vec<(PathBuf, [u8; 16])> = Vec::new();
         // --exclude: each entry matched here, under the deadline, so an excluded folder is never
-        // listed (COPY-N-1). One buffer for the folder's path below the destination and the
+        // listed. One buffer for the folder's path below the destination and the
         // entry's name, folded, reused for every entry (nothing allocated per name).
         let matching = !self.excludes.0.is_empty();
         let mut text: Vec<u16> = Vec::new();
@@ -2257,7 +2257,7 @@ impl Act {
 }
 
 /// One row of the plan: an item of the walk, what it would come to, and what its target looked
-/// like (F19: the plan binds each row's answer and the target as seen).
+/// like (the plan binds each row's answer and the target as seen).
 #[derive(Clone, Debug)]
 pub struct Row {
     pub source: usize,
@@ -2268,10 +2268,10 @@ pub struct Row {
     pub mtime: u64,
     pub act: Act,
     pub there: Option<Meta>,
-    /// The target's identity where something is there (volume serial and file id; F19).
+    /// The target's identity where something is there (volume serial and file id).
     pub there_id: Option<(u64, [u8; 16])>,
     /// The source's own identity (its source root's volume serial and the file id the listing
-    /// gave; a source root's from the root itself): apply copies only that very file (F19).
+    /// gave; a source root's from the root itself): apply copies only that very file.
     pub id: Option<(u64, [u8; 16])>,
     /// keep_both: the name it would get (in the same folder as its own name).
     pub to: Option<OsString>,
@@ -2418,14 +2418,14 @@ fn work_out(svc: &Services, sources: &[Checked], dest: &Checked, ask: &WorkAsk) 
                 places[i] = Place::Blocked;
             }
             // A SOURCE inside VibeCopy's own folders (a source that holds them: its plans, its runs):
-            // skipped with everything in it, so neither a copy nor a move ever takes them
-            // (COPYW-N-9).
+            // skipped with everything in it, so neither a copy nor a move ever
+            // takes them.
             _ if own_src.iter().any(|o| paths::within(&paths::long(&full[i]), o)) => {
                 row.act = Act::Skip;
                 row.note = Some("own_folder");
                 places[i] = Place::Skipped;
             }
-            // A target inside VibeCopy's own folders (a destination that holds them, COPY-N-4): the
+            // A target inside VibeCopy's own folders (a destination that holds them): the
             // row and everything in it is skipped, never written there.
             _ if own.iter().any(|o| paths::within(&target, o)) => {
                 row.act = Act::Skip;
@@ -2583,7 +2583,7 @@ fn free_name(svc: &Services, target: &Path, taken: &BTreeSet<paths::Key>) -> OsS
 
 // ---------- plan ----------
 
-/// The plan file (F19): each row's answer and what its target looked like, the destination's
+/// The plan file: each row's answer and what its target looked like, the destination's
 /// volume, the free space measured. A later apply re-checks every rule and trusts nothing here.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct PlanFile {
@@ -2627,7 +2627,7 @@ pub(crate) struct PlanFile {
     /// SHA-256 over what the plan binds besides its rows (mode, rule, verify, sources and their
     /// identities, destination, its identity and drive, excludes, the folders to make, the
     /// download flag, the rows' own answers: `cw::plan_digest`), recorded again in apply's mark and
-    /// the run's head (COPYW-N-4).
+    /// the run's head.
     #[serde(default)]
     pub(crate) digest: Option<String>,
 }
@@ -2670,7 +2670,7 @@ fn plans_dir(svc: &Services) -> PathBuf {
     svc.paths.local_data.join("plans")
 }
 
-// ---------- the plans folder, held (COPY-N-2) ----------
+// ---------- the plans folder, held ----------
 
 /// The plans folder (`<local_data>\plans`), held open from the check to the last write: opened as
 /// itself (a reparse point refused), shared for reading and writing but not for deleting, so while
@@ -2945,7 +2945,7 @@ pub(crate) fn path_j(p: &Path) -> J {
 }
 
 /// A judge's refusal of a source in a reader's words: a source is read, never written, so the
-/// guard's "whether VibeCopy may write there" is not its sentence (COPY-N-6).
+/// guard's "whether VibeCopy may write there" is not its sentence.
 pub(crate) fn source_refused(given: &Path, r: Refused) -> Failure {
     match r {
         Refused::Path(Refusal::UnknownFolder) => Failure::refused("The source path could not be opened to tell what is there, so nothing was done.", "unknown_folder").with_path(given),
@@ -2966,7 +2966,7 @@ pub(crate) fn own_long(svc: &Services) -> Vec<PathBuf> {
     v
 }
 /// Where VibeCopy's own folders would be among the targets of a copy into `dest` (a destination
-/// that holds them, COPY-N-4): each own folder `dest` holds, as the same path below `dest`. Found by
+/// that holds them): each own folder `dest` holds, as the same path below `dest`. Found by
 /// the folders themselves where they are there (their final paths), by text where not yet.
 fn own_targets(dest: &Checked, own: &[PathBuf]) -> Result<Vec<PathBuf>, Refusal> {
     let mut out = Vec::new();
@@ -2993,7 +2993,7 @@ fn own_targets(dest: &Checked, own: &[PathBuf]) -> Result<Vec<PathBuf>, Refusal>
 pub(crate) fn in_startup(c: &Checked) -> bool {
     use windows_sys::Win32::UI::Shell::{FOLDERID_CommonStartup, FOLDERID_Startup, FOLDERID_UserProfiles};
     let mut all: Vec<PathBuf> = [FOLDERID_Startup, FOLDERID_CommonStartup].iter().filter_map(guard::known_folder_unverified).collect();
-    // Every other account's own Startup folder too (COPYP-N-4: an elevated shell may write
+    // Every other account's own Startup folder too (an elevated shell may write
     // there): by its text below the profiles folder as Windows reports it, any profile name.
     let profiles = guard::known_folder_unverified(&FOLDERID_UserProfiles);
     if let Some(p) = &profiles
@@ -3093,7 +3093,7 @@ const FAT32_TOO_BIG: u64 = 1 << 32;
 fn plan(a: &PlanArgs, svc: &Services, hooks: &PlanHooks) -> core::Outcome<J> {
     let started = Instant::now();
     let deadline = started + a.max;
-    // What the patterns may cost per character, decided before anything is looked at (COPY-N-1).
+    // What the patterns may cost per character, decided before anything is looked at.
     if a.excludes.words() > MAX_PATTERN_WORDS {
         return core::Outcome::fail(Failure::refused("The --exclude patterns are too long together to be matched within the look's limits, so nothing was done.", "pattern_too_costly").with_detail(format!("{} position words, at most {MAX_PATTERN_WORDS}", a.excludes.words())));
     }
@@ -3228,7 +3228,7 @@ fn plan(a: &PlanArgs, svc: &Services, hooks: &PlanHooks) -> core::Outcome<J> {
     let complete = planned.walk_cut.is_none();
 
     // The plan file: only a complete look is saved (a cut one cannot bind the rows it never saw),
-    // into the plans folder held as itself (COPY-N-2): a link there or on the way to it refuses,
+    // into the plans folder held as itself: a link there or on the way to it refuses,
     // and nothing is written or pruned anywhere else.
     let made = (svc.now_ms)();
     let mut saved: Option<(String, PathBuf)> = None;
@@ -3368,7 +3368,7 @@ fn plan(a: &PlanArgs, svc: &Services, hooks: &PlanHooks) -> core::Outcome<J> {
             ("counts", counts),
             ("bytes", o! { "to_write": to_write, "replaced": replaced, "online_only": online_bytes }),
             // Alternate data streams travel with a copy, but the listing does not give their sizes
-            // and asking each file (FindFirstStreamW) is not cheap: not counted (COPY-N-7).
+            // and asking each file (FindFirstStreamW) is not cheap: not counted.
             ("streams_not_counted", true.into()),
             ("free_bytes", free.into()),
             ("enough_space", enough.into()),

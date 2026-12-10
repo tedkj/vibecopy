@@ -2,8 +2,8 @@
 //! owns a named event; a second start (Send To, `--to`, a double click) leaves what it was asked
 //! in the first one's inbox (`<local>\inbox\*.json`, written whole), signals the event and
 //! exits once the first one has taken it; not taken within `HAND_WAIT` (that one is quitting),
-//! it withdraws it and runs on its own (RI5-4). Taking and withdrawing are the same claim
-//! (`claim_file`, RI6-1): whoever opens the message's file first, with no sharing, owns the
+//! it withdraws it and runs on its own. Taking and withdrawing are the same claim
+//! (`claim_file`): whoever opens the message's file first, with no sharing, owns the
 //! request, so it runs exactly once. The first one reads its inbox when signalled (and once at
 //! start, for a second start that raced it). Names carry a base the tests choose, so a test
 //! never meets a real VibeCopy.
@@ -16,7 +16,7 @@
 //! process's own (`trusted`). Anyone else's is left alone: this start runs on its own, as when
 //! no event can be made at all, rather than not at all.
 //!
-//! The event is made with a descriptor of its own (round 2, RI-1): only this user may open it,
+//! The event is made with a descriptor of its own: only this user may open it,
 //! and nothing below this process's integrity level may wait on, read or set it, so a sandbox of
 //! this user can neither keep it alive after the app has gone (every later start would hand its
 //! files to an inbox nobody reads) nor wake it.
@@ -34,7 +34,7 @@ pub const NAME: &str = "com.tedkj.vibecopy";
 
 pub struct Instance {
     event: HANDLE,
-    /// A second start whose message was not taken (RI6-2): it holds the session's event, and
+    /// A second start whose message was not taken: it holds the session's event, and
     /// keeps listening on it only once it is the queue's owner (`settle`).
     late: bool,
 }
@@ -48,14 +48,14 @@ pub enum Start {
     /// Another one runs; it was handed the arguments and signalled. This process ends at once
     /// with this code (`main`): 0 once that one took them; `UNTOLD_EXIT` once it said it cannot
     /// tell (`UNKNOWN`), so a window that claimed the message but looks at this start only after
-    /// it has ended knows which of the two it was (RF2-2).
+    /// it has ended knows which of the two it was.
     Second(i32),
 }
 
 /// The code a start ends with after its "may not have been done" box (`UNKNOWN`), never 0: a
-/// window that took its message and finds it ended with this does not act on it (RI7-1), while
-/// one that ended with 0 saw the window's claim and counted it as taken, so the window acts
-/// (RF2-2). 2 is the command line's own (an option VibeCopy does not take).
+/// window that took its message and finds it ended with this does not act on it, while
+/// one that ended with 0 saw the window's claim and counted it as taken, so the window acts.
+/// 2 is the command line's own (an option VibeCopy does not take).
 pub const UNTOLD_EXIT: i32 = 3;
 
 // ---- The trust in an instance event: the same in VibeBackup and VibeCopy. ----
@@ -135,7 +135,7 @@ impl User {
 
     /// The level of the events this process makes and listens on: its own, never below medium.
     /// An elevated start so never trusts, nor can be signalled through, an event a normal
-    /// process of this user made (RI-4).
+    /// process of this user made.
     fn bar(&self) -> u32 {
         self.level.max(MEDIUM)
     }
@@ -143,7 +143,7 @@ impl User {
     /// A descriptor for this user's own objects, labelled `level`: only this user may open them
     /// (the DACL), and no process below `level` may read, wait on or change them (no-read-up,
     /// no-execute-up, no-write-up), so a sandbox of this user can neither hold one open nor set
-    /// it (RI-1).
+    /// it.
     fn own(&self, level: u32) -> Option<Sd> {
         Sd::new(&format!("D:P(A;;GA;;;{})S:(ML;;NWNRNX;;;S-1-16-{level})", self.text))
     }
@@ -267,13 +267,13 @@ impl Instance {
         Instance { event: std::ptr::null_mut(), late: false }
     }
 
-    /// RI6-2: a start whose message was not taken (`claim`) still holds the session's event.
+    /// A start whose message was not taken (`claim`) still holds the session's event.
     /// Once the app knows whether it owns the queue (`owner`), it keeps it and listens as the
     /// first one would (the window that did not take it has gone, or is going: it gave up the
     /// queue lock before its event), or lets it go and runs deaf, as a guest beside that window.
     /// Holding the event across the wait leaves no moment in which the old window's event is gone
     /// and this one has none: a later start always finds the one that owns the queue. Any other
-    /// instance is left as it is. Called by `on_signal` (RI7-2), so nothing listens undecided.
+    /// instance is left as it is. Called by `on_signal`, so nothing listens undecided.
     fn settle(&mut self, owner: bool) {
         if self.late && !owner && !self.event.is_null() {
             // SAFETY: the handle `claim` kept, closed once.
@@ -301,7 +301,7 @@ fn claim_with(base: &str, inbox: &Path, args: &[OsString], say: &dyn Fn(&str)) -
         return Start::First(Instance { event: h, late: false });
     }
     // Posted even without files (a double click), so a window that does not take it shows.
-    // Not posted (the inbox cannot be written, RI6-3; too big, IN-VibeCopy-2): nothing to hand,
+    // Not posted (the inbox cannot be written; too big): nothing to hand,
     // so this start runs it.
     let Ok(file) = post(inbox, args) else { return Start::First(Instance { event: h, late: true }) };
     // SAFETY: a handle made above.
@@ -319,13 +319,13 @@ fn claim_with(base: &str, inbox: &Path, args: &[OsString], say: &dyn Fn(&str)) -
     Start::Second(0)
 }
 
-/// RI7-1: say `UNKNOWN` (the box blocks until it is closed), and meanwhile keep claiming the
+/// Say `UNKNOWN` (the box blocks until it is closed), and meanwhile keep claiming the
 /// message (`claim_file`), so the window cannot take it once the program holding it lets go: a
 /// claim this start gets withdraws it, not run, as the box says it may not have been done; "not
 /// found" means the window took it the instant it could, and it shows there. Once the box is
 /// closed this start exits with `UNTOLD_EXIT`; a message still held then is never acted on,
 /// since its start has ended (`accept`, `pending`), nor is one the window claimed but looks at
-/// again only after this exit (RF2-2). Every 1 ms at first, then every 50 ms (RIN2-5): the box
+/// again only after this exit. Every 1 ms at first, then every 50 ms: the box
 /// can be up for hours, and the holder (most likely a scanner) need not see a thousand opens a
 /// second. A later claim only means a window that wins it shows the job, where the box points.
 fn say_and_keep_claiming(file: &Path, say: &dyn Fn(&str)) {
@@ -383,7 +383,7 @@ enum Claim {
 const DELETE_ON_CLOSE: u32 = windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
 const DELETE: u32 = windows_sys::Win32::Storage::FileSystem::DELETE;
 
-/// RI6-1: claim a message's file. It is opened with no sharing at all and delete-on-close, so the
+/// Claim a message's file. It is opened with no sharing at all and delete-on-close, so the
 /// kernel lets exactly one opener in (any other open of it with data or delete access is refused
 /// while the handle lives), and the file goes when the handle closes, here. Both the window
 /// (`accept`) and the start (`handed`) claim this way. `remove_file` is no claim: it opens with
@@ -430,7 +430,7 @@ fn handed(file: &Path, wait: std::time::Duration, grace: std::time::Duration) ->
     }
 }
 
-/// The most a message may be, and the most arguments it may carry (IN-VibeCopy-2). A command
+/// The most a message may be, and the most arguments it may carry. A command
 /// line holds at most 32 767 characters, so a real one is far below both; a message above either
 /// is never read whole or offered, and a start never posts one (it runs the request itself).
 const MSG_MAX: u64 = 1 << 20;
@@ -438,8 +438,8 @@ const ARGS_MAX: usize = 16 * 1024;
 
 /// A message's file name: its stamp (ns), then the id of the process that posted it. Its
 /// creation time is in the body (`created`), so a later process with a reused id never passes
-/// for it (RI7-1), while a window of an older build (the installer lets one run on) still reads
-/// it. A message that does not say it (an older start's) is never acted on here (RIN2-2): its
+/// for it, while a window of an older build (the installer lets one run on) still reads
+/// it. A message that does not say it (an older start's) is never acted on here: its
 /// start withdraws it after `HAND_WAIT` and runs it on its own.
 fn message_name(stamp: u128, pid: u32) -> String {
     format!("{stamp:032}-{pid}.json")
@@ -467,8 +467,8 @@ pub fn post(inbox: &Path, args: &[OsString]) -> std::io::Result<PathBuf> {
     post_as(inbox, args, own_created())
 }
 
-/// `post`, saying `created` as this start's creation time. Unknown (None) is not said at all
-/// (RIN2-7), never a false time (a mismatch would have the window take a live start's message
+/// `post`, saying `created` as this start's creation time. Unknown (None) is not said at all,
+/// never a false time (a mismatch would have the window take a live start's message
 /// for an ended one's and sweep it, while the start counts it as taken): the window then cannot
 /// tell, leaves it, and this start runs the request itself.
 fn post_as(inbox: &Path, args: &[OsString], created: Option<u64>) -> std::io::Result<PathBuf> {
@@ -508,7 +508,7 @@ enum Sender {
     /// Proven gone: no process has its id, that process has ended, or it was made at another
     /// time (a reused id). Its message is removed unread: nobody waits for it.
     Ended,
-    /// Not told (RIN2-2): the process cannot be opened (access denied: a service has the id now,
+    /// Not told: the process cannot be opened (access denied: a service has the id now,
     /// or the start is one this user cannot open), its time cannot be read, or the message does
     /// not say when its start was made. Its message is neither offered nor removed: a start that
     /// still waits withdraws it after `HAND_WAIT` and runs it itself, and a gone start's never
@@ -517,13 +517,13 @@ enum Sender {
 }
 
 /// The start that posted the message `name` (`message_name`: `<stamp>-<pid>.json`), whose body
-/// says `created` (RI7-1, RIN2-2). Running only on positive proof.
+/// says `created`. Running only on positive proof.
 fn sender(name: &str, created: Option<u64>) -> Sender {
     look(name, created).0
 }
 
 /// A running start's process, held open from the window's look before its claim to its look
-/// after it (`accept`, RF2-2): the same process object throughout, so its end and its exit code
+/// after it (`accept`): the same process object throughout, so its end and its exit code
 /// are that start's, never a later process's with its id. None in `look`: this process.
 struct StartProc(HANDLE);
 
@@ -567,12 +567,12 @@ fn look(name: &str, created: Option<u64>) -> (Sender, Option<StartProc>) {
     }
 }
 
-/// RF2-2: after the window's claim, the start it saw running before it (`held`; None: this
+/// After the window's claim, the start it saw running before it (`held`; None: this
 /// process) still runs, or has ended because it saw that claim: `handed` said Taken, and `main`
 /// ended it with 0 (`Start::Second(0)`). Such a start counted its request as taken, so the window
 /// must act on it, however long its own thread was held up between the claim and this look. A
 /// start that ended any other way is not acted on: after its "may not have been done" box
-/// (`UNTOLD_EXIT`, RI7-1), or ended from outside. Unreadable: not acted on.
+/// (`UNTOLD_EXIT`), or ended from outside. Unreadable: not acted on.
 fn waits_or_saw_the_claim(held: Option<&StartProc>) -> bool {
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::GetExitCodeProcess;
@@ -591,10 +591,10 @@ fn waits_or_saw_the_claim(held: Option<&StartProc>) -> bool {
 }
 
 /// The inbox's messages, oldest first, left in place: each is acted on only once `accept`ed.
-/// Only a message whose start is proven gone is removed unread, by a claim (RI6-4): nobody waits
+/// Only a message whose start is proven gone is removed unread, by a claim: nobody waits
 /// for it, and it never ran. Any other is left for its start, which is still waiting or cannot
 /// be told from a gone one, and which claims it back itself: one whose start cannot be told
-/// running (`Sender::Unknown`, RIN2-2), one that cannot be read just now (a scanner has it), one
+/// running (`Sender::Unknown`), one that cannot be read just now (a scanner has it), one
 /// that does not parse, and one older than `STALE` (or that only looks it, after a clock change)
 /// are not offered. So a message is never gone from under its waiting start unless a window took
 /// it to act on it.
@@ -613,7 +613,7 @@ pub fn pending(inbox: &Path) -> Vec<Message> {
     let mut out = Vec::new();
     for p in names {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        // Read first (at most `MSG_MAX`, IN-VibeCopy-2): it says when its start was made. One
+        // Read first (at most `MSG_MAX`): it says when its start was made. One
         // that cannot be read now says nothing, so it is removed only when its start's id has
         // no live process at all.
         let msg = read_capped(&p).and_then(|b| serde_json::from_slice::<Msg>(&b).ok());
@@ -648,12 +648,12 @@ fn read_capped(p: &Path) -> Option<Vec<u8>> {
 
 /// Take a message to act on it (`claim_file`): true once only, never once its start has
 /// withdrawn it (`handed`), and only while its start is proven running (`Sender::Runs`). That is
-/// decided before the claim (RIN2-2): a message whose start cannot be told is not claimed, so a
+/// decided before the claim: a message whose start cannot be told is not claimed, so a
 /// live start of that kind is never left without its request (it withdraws it and runs it), and
 /// a gone one's never runs; a proven gone start's is claimed and dropped. The same process is
 /// looked at again after the claim (`waits_or_saw_the_claim`): one read while its start waited
-/// but taken after that start said it could not tell and exited is dropped too (RI7-1), while one
-/// whose start exited because it saw this claim is acted on (RF2-2). So a request runs only for
+/// but taken after that start said it could not tell and exited is dropped too, while one
+/// whose start exited because it saw this claim is acted on. So a request runs only for
 /// a start that waited for it, and never goes unrun once its start counted it as taken.
 pub fn accept(m: &Message) -> bool {
     accept_with(m, &|| {})
@@ -685,7 +685,7 @@ pub fn take(inbox: &Path) -> Vec<Vec<OsString>> {
 
 impl Instance {
     /// Call `f` (on a background thread) each time a second start signals. `owner`: this app
-    /// owns the queue (`!App::is_guest`). It is decided first (`settle`, RI7-2): a late start
+    /// owns the queue (`!App::is_guest`). It is decided first (`settle`): a late start
     /// that is a guest lets the event go and listens to nothing. The thread gets its own handle
     /// to the event: dropping the `Instance` never pulls it away from under a wait.
     pub fn on_signal(&mut self, owner: bool, f: impl Fn() + Send + 'static) {
@@ -741,9 +741,9 @@ pub fn busy(e: &std::io::Error) -> bool {
 }
 
 /// Open the lock file `path` (its folder made when missing) with no sharing, as `me`'s own. The
-/// label is medium whatever `me`'s own level (RI-4, RI2-4): an elevated instance's lock is a
+/// label is medium whatever `me`'s own level: an elevated instance's lock is a
 /// normal one's to take once it is free, and is only ever busy to it, never denied. The
-/// descriptor is put on the file at every take (RI3-2), so a file that was there with another
+/// descriptor is put on the file at every take, so a file that was there with another
 /// one (the folder's inherited descriptor lets a sandbox of this user read it, and so hold it)
 /// is this user's own again before it counts as the lock. Without `me` (the token cannot be
 /// read) nothing is taken or made: fail closed, never a lock file a sandbox can hold.
@@ -774,7 +774,7 @@ fn lock_file(path: &Path, me: Option<&User>) -> std::io::Result<Lock> {
 // ---- End of the shared part. ----
 
 /// Take the queue lock in the app's data folder `local` (`queue.lock`; made when missing), for as
-/// long as the app runs (RI2-5): the VibeCopy that has it owns `queue.json`, and is the only one
+/// long as the app runs: the VibeCopy that has it owns `queue.json`, and is the only one
 /// that reads or writes it. Err: another VibeCopy of this user has it (`busy`), or it cannot be
 /// made.
 pub fn lock_queue(local: &Path) -> std::io::Result<Lock> {
@@ -785,7 +785,7 @@ pub fn lock_queue(local: &Path) -> std::io::Result<Lock> {
 /// version of it).
 const EXE: &str = "vibecopy.exe";
 
-/// Why a start did not take the queue lock, so it runs as a guest (RI2-5, RI4-1).
+/// Why a start did not take the queue lock, so it runs as a guest.
 #[derive(Debug)]
 pub enum Guest {
     /// Another VibeCopy has it (the Restart Manager lists the file's holders, `judge`).
@@ -797,7 +797,7 @@ pub enum Guest {
     Failed(std::io::Error),
 }
 
-/// Take the queue lock (`lock_queue`, RI4-1). Held by another VibeCopy: a guest at once. Held by
+/// Take the queue lock (`lock_queue`). Held by another VibeCopy: a guest at once. Held by
 /// a program that is not known to be VibeCopy: waited for, up to `wait` (a scanner or a sync tool
 /// often has a file open briefly), then a guest. Any other error: a guest at once.
 pub fn take_queue(local: &Path, wait: std::time::Duration) -> Result<Lock, Guest> {
@@ -835,7 +835,7 @@ enum Held {
 
 /// The holders of a busy lock file (`holders`), judged: this app only when one of them has an exe
 /// of this app's (`is_app`, `exe` its file name). Holders that cannot be listed, and one whose exe
-/// cannot be read, are never taken for it (RI3-1, RI4-3): what cannot be named is said, never
+/// cannot be read, are never taken for it: what cannot be named is said, never
 /// passed over in silence.
 fn judge(found: Option<Vec<Holder>>, exe: &str) -> Held {
     let Some(found) = found else { return Held::Others(Vec::new()) };

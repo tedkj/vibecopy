@@ -36,7 +36,7 @@ impl Default for Models {
 /// Makes `model` hold `want`, touching only the rows that differ: a row whose key is in both
 /// keeps its place in the model (its data is set only if it changed), so Slint keeps the item
 /// built for it. Replacing the whole model (or setting rows by position) rebuilds or renames
-/// items, and a screen reader then reads a toast that stayed out again (X15RFTP-2).
+/// items, and a screen reader then reads a toast that stayed out again.
 pub(crate) fn sync_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, want: &[T], same: impl Fn(&T, &T) -> bool) {
     for i in (0..model.row_count()).rev() {
         if let Some(row) = model.row_data(i)
@@ -202,7 +202,7 @@ impl App {
     }
 
     /// A dialog other than New job, the top one (drawn: ask, About, Quit), as a toast names it
-    /// (RRF2-2); none: no dialog, or only New job.
+    ///; none: no dialog, or only New job.
     pub(crate) fn dialog_over(&self) -> Option<String> {
         let ui = &self.ui;
         if ui.get_confirm_open() {
@@ -482,7 +482,7 @@ impl App {
         ui.set_confirm_danger(danger);
         ui.set_confirm_open(true);
         *self.confirm.borrow_mut() = Some(c);
-        // Under the Quit question the "Not added" place shows the newest (`head`, RRF6-2).
+        // Under the Quit question the "Not added" place shows the newest (`head`).
         self.refresh_view();
     }
 
@@ -511,7 +511,7 @@ fn checked_words(t: &job::Tally, moving: bool) -> String {
     if t.hashed > 0 {
         return format!("{} verified by SHA-256", format::files(t.hashed));
     }
-    // Moves found done after a restart were not checked then (RVCD4-7).
+    // Moves found done after a restart were not checked then.
     if t.unchecked > 0 && t.quick == 0 {
         return "Moved earlier, not checked again after the restart".into();
     }
@@ -553,7 +553,7 @@ pub(crate) fn summary(j: &job::Job) -> String {
     }
     let left = t.left().saturating_sub(t.conflicts);
     if left > 0 {
-        // A cancelled job has nothing "to go": it says what it left out (C25).
+        // A cancelled job has nothing "to go": it says what it left out.
         parts.push(if j.state == State::Cancelled { format!("{} not {verb} (cancelled)", format::count(left)) } else { format!("{} to go", format::count(left)) });
     }
     if parts.is_empty() {

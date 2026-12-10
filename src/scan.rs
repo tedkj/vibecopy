@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub const LINK: &str = "A link or junction: not followed";
 
-/// A name a listing gave that is not one plain name (IN-VibeCopy-3).
+/// A name a listing gave that is not one plain name.
 pub const BAD_NAME: &str = "Its name is not one Windows allows (a separator, a colon, `.` or `..`): not copied";
 
 /// A bad name as it is kept (and shown): a separator, colon or NUL becomes U+FFFD, and `.`,
@@ -69,7 +69,7 @@ pub fn scan(disk: &dyn Disk, sources: &[PathBuf], ctl: &Control, found: &dyn Fn(
     Some(items)
 }
 
-/// Retry's walk (FS1): an item the count could not read (`Item::unwalked`: a folder that could
+/// Retry's walk: an item the count could not read (`Item::unwalked`: a folder that could
 /// not be listed, or a picked item that could not be looked at), at `src`, read again. Its items
 /// in walk order: it first (pending again, or failed again and still unwalked), then everything
 /// in it. None when the brakes stopped it.
@@ -129,7 +129,7 @@ fn walk(disk: &dyn Disk, mut top: Item, src: &Path, ctl: &Control, items: &mut V
         let (src, rel, depth) = (full, it.rel.clone(), it.depth);
         match listed {
             Err(e) => {
-                // FS1: nothing under it is known, so it stays failed until a retry lists it;
+                // Nothing under it is known, so it stays failed until a retry lists it;
                 // it is never made empty and called done.
                 it.state = ItemState::Failed { stage: Stage::Read, reason: format!("Could not read the folder: {}", describe(&e)) };
                 it.unwalked = true;
@@ -179,7 +179,7 @@ pub fn parents(items: &[Item]) -> Vec<Option<usize>> {
     out
 }
 
-/// Files of one job that land on one target (X15WFS-1): case twins from a case-sensitive
+/// Files of one job that land on one target: case twins from a case-sensitive
 /// folder (`Makefile` and `makefile`, made from WSL), or same-named sources from different
 /// folders. Per item, the group it shares its target with (None: no other file has it).
 /// Folders with one target merge into one, so what is in them is compared as one folder; a file

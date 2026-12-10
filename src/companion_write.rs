@@ -129,7 +129,7 @@ pub const ITEMS_LIMIT: usize = 200;
 /// Bytes per read and write of one copy.
 const CHUNK: usize = 1 << 20;
 /// How long a foreground apply or resume may run by default, and at most (`--max`); a background
-/// one (`start`) may run up to a day (F25).
+/// one (`start`) may run up to a day.
 pub const FOREGROUND_MAX: Duration = Duration::from_secs(600);
 pub const FOREGROUND_DEFAULT: Duration = Duration::from_secs(110);
 pub const BACKGROUND_MAX: Duration = Duration::from_secs(86_400);
@@ -204,7 +204,7 @@ fn status_io(status: i32) -> std::io::Error {
 /// Whether a name may be opened relative to a folder handle: ONE plain name by the guard's rule
 /// (`check_new_name`: no separator, no colon, no device name, no trailing dot or space, at most 255
 /// characters; a shell file's name is a plain name here: the person's `desktop.ini` is copied as
-/// the window copies it), so a name can never reach past its folder (COPYW-N-1); or a named data
+/// the window copies it), so a name can never reach past its folder; or a named data
 /// stream `:name:$DATA` relative to a FILE's handle (`streams`).
 fn one_name(name: &[u16]) -> bool {
     let n = OsString::from_wide(name);
@@ -398,7 +398,7 @@ fn set_rename(h: HANDLE, root: HANDLE, name: &[u16], flags: u32, class: i32) -> 
 // `copy::remove_file` clears the flag first). Elsewhere (FAT, exFAT, older servers) the classic
 // delete is tried first; only when it is refused on a read-only file with one name is the flag
 // cleared, through a second handle opened from this one, the delete tried again, and the flag set
-// back when that fails too. Until round 5 this module carried the first two steps as its own
+// back when that fails too. Earlier this module carried the first two steps as its own
 // `delete_by`.
 
 /// A file's modified time and attributes set on its handle (creation and access times left as
@@ -546,7 +546,7 @@ fn units(s: &OsStr) -> Vec<u16> {
     s.encode_wide().collect()
 }
 
-/// The digest a plan binds besides its rows (COPYW-N-4): SHA-256 over its id, time, mode, rule,
+/// The digest a plan binds besides its rows: SHA-256 over its id, time, mode, rule,
 /// verify, destination (path, identity, drive), sources (paths, identities) and excludes, as one
 /// canonical JSON text (keys sorted). Stored in the plan file, recorded in apply's mark and the run's
 /// head; every later step compares all three.
@@ -1212,11 +1212,11 @@ pub(crate) enum Ev {
     /// it took the place of a file that was there (never undone).
     /// `src`: the original as it was read for this copy (identity, size, modified and change
     /// time; none on a line recovered after a kill): a move deletes the original only when it is
-    /// still exactly that (COPYW-N-3).
+    /// still exactly that.
     /// `at`: the copy's identity read AFTER its rename into place, by the same handle (`id` is the
     /// temporary file's, which `made_ids` binds): on FAT and exFAT an id names the entry's place
     /// and moves with that rename, on NTFS and shares it is `id`. None on a line written before
-    /// adapt round 6: such a line is then judged by `id`, so on a stick its copy is never taken
+    /// `at` was kept: such a line is then judged by `id`, so on a stick its copy is never taken
     /// for proved (undo leaves it, a move keeps its original).
     #[serde(rename = "p")]
     Placed {
@@ -1352,7 +1352,7 @@ pub(crate) struct RowState {
     pub reason: Option<String>,
     pub placed: Option<PlacedRec>,
     /// Every temporary file's identity this run recorded for the row ("made" lines): undo takes
-    /// back a placed copy only when its identity is one of these (COPYW-N-2).
+    /// back a placed copy only when its identity is one of these.
     pub made_ids: Vec<String>,
     pub dir: Option<String>,
     pub mkdir: bool,
@@ -1417,7 +1417,7 @@ impl RowState {
 }
 
 /// The rows' states from the journal's lines, in order (a line naming no row of the plan is left
-/// out). Rename lines count only in a run whose plan moves (COPYP-N-1: in a copy run such a line is
+/// out). Rename lines count only in a run whose plan moves (in a copy run such a line is
 /// planted, never acted on); a "renamed" or "placed" line is a claim the next attempt proves on
 /// the target before the row counts as done (`Work::prove_claims`).
 pub(crate) fn rebuild(rows: usize, evs: &[Ev], moves: bool) -> Vec<RowState> {
@@ -1501,7 +1501,7 @@ fn journal_names(c: &OwnFolder, id: &str) -> Result<Vec<(u32, OsString)>, Failur
 }
 
 /// Whether `name` is exactly a temporary file of run `run`: `.vibecopy-<run>-<16 lowercase
-/// hex>.part`, one plain name. Only such a name is ever opened from the journal (COPYW-N-1).
+/// hex>.part`, one plain name. Only such a name is ever opened from the journal.
 pub(crate) fn temp_ok(run: &str, name: &str) -> bool {
     let Some(rest) = name.strip_prefix(".vibecopy-").and_then(|r| r.strip_prefix(run)).and_then(|r| r.strip_prefix('-')).and_then(|r| r.strip_suffix(".part")) else { return false };
     is_run_id(run) && rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -1601,7 +1601,7 @@ impl Log {
 
     /// One line, written whole before the call returns (a killed process loses nothing written);
     /// a line that comes BEFORE the change it records (a temporary file about to be made, a folder
-    /// about to be made) is also flushed to the drive first (COPYW-N-10).
+    /// about to be made) is also flushed to the drive first.
     fn put(&mut self, e: &Ev) -> std::io::Result<()> {
         let mut line = serde_json::to_vec(e).map_err(std::io::Error::other)?;
         if let Some((key, run, attempt, seq)) = &mut self.mac {
@@ -1952,7 +1952,7 @@ impl Work<'_, '_> {
     /// has no --exclude, every row below it is a copy or a folder to make, and its tree on disk
     /// (listed by handle, folder by folder, nothing followed) holds exactly those names and nothing
     /// else, no link anywhere, each entry still the plan's (its file id; a file also its size and
-    /// modified time: COPYP-N-2), so a file replaced or changed since the plan goes item by item
+    /// modified time), so a file replaced or changed since the plan goes item by item
     /// (and is `changed` there).
     fn whole_folder_ok(&self, i: usize, parent: HANDLE, name: &OsStr) -> bool {
         if !self.plan.excludes.is_empty() {
@@ -2018,7 +2018,7 @@ impl Work<'_, '_> {
         Ok(there.is_some_and(|t| !t.is_link() && ok(&t)))
     }
 
-    /// COPYP-N-1: a row an earlier attempt's journal says is in place counts as done only when its
+    /// A row an earlier attempt's journal says is in place counts as done only when its
     /// target proves it. "renamed" (a move's rename, or inside a folder renamed whole): the target
     /// holds the source's own identity (a rename keeps it), so a row without one runs again;
     /// "placed": the target holds the recorded identity, size and modified time. A claim that
@@ -2073,7 +2073,7 @@ impl Work<'_, '_> {
     /// identity now names the row's target, was placed by the run that was killed (recorded so).
     fn clean_temp(&mut self, row: usize) -> Result<(), Fatal> {
         let Some((name, id)) = self.st[row].temp.clone() else { return Ok(()) };
-        // Only exactly this run's temporary name, one plain name, is ever opened (COPYW-N-1; the
+        // Only exactly this run's temporary name, one plain name, is ever opened (the
         // journal's lines were judged when read, and again here).
         if !temp_ok(&self.run, &name) {
             self.cleaned_left += 1;
@@ -2126,7 +2126,7 @@ impl Work<'_, '_> {
     /// another attempt's file), in the folders the plan writes into: listed through each folder's
     /// handle, counted (`temps_unlisted`), and removed only when the name is exactly this run's
     /// pattern, it is a regular file with one name, and it was made in this run's own time (between
-    /// the run's start and now); anything else is left alone (COPYW-N-10). Only on resume, discard
+    /// the run's start and now); anything else is left alone. Only on resume, discard
     /// and undo (`sweep`).
     fn sweep_unlisted(&mut self) -> Result<(), Fatal> {
         if !self.sweep {
@@ -2196,8 +2196,8 @@ impl Work<'_, '_> {
             if self.st[i].rename_started && !self.st[i].renamed && self.st[i].placed.is_none() && !finished(&self.st[i]) {
                 self.settle_rename(i)?;
             }
-            // A "renamed" or "placed" line of an earlier attempt is a claim: proved on the target
-            // (COPYP-N-1), else the row runs again.
+            // A "renamed" or "placed" line of an earlier attempt is a claim: proved on the target,
+            // else the row runs again.
             self.prove_claims(i)?;
         }
         self.sweep_unlisted()?;
@@ -2561,7 +2561,7 @@ impl Work<'_, '_> {
         drop(temp);
         let id = comp::id_text(ti.id.or(temp_id).unwrap_or_default());
         // The original as it was read, into the placed line: a move deletes it later only when it is
-        // still exactly that (COPYW-N-3).
+        // still exactly that.
         let src = si.id.map(|sid| SrcStamp { id: comp::id_text(sid), size: si.size, mtime: si.mtime, ctime: si.ctime });
         let rec = PlacedRec { id: id.clone(), size: ti.size, mtime: ti.mtime, replaced: replace, src: src.clone(), at: at.clone() };
         self.put(Ev::Placed { row: i as u32, id, size: ti.size, mtime: ti.mtime, replaced: replace, src, at })?;
@@ -2610,7 +2610,7 @@ impl Work<'_, '_> {
     /// its name (its link count 0): else another file took the name between the check and the
     /// rename (it was renamed away and something else put there), the row is `changed` and the
     /// copy is taken back to `back` (its temporary name; a renamed original to its own folder and
-    /// name) (COPYW-N-5). Where the file system has no POSIX rename (a share, FAT), the hold is let
+    /// name). Where the file system has no POSIX rename (a share, FAT), the hold is let
     /// go and the classic replace runs: that moment is not covered.
     fn replace_target(&self, temp: &OwnedHandle, folder: HANDLE, target: &[u16], row: &crate::companion::PlanRow, back: (HANDLE, &[u16])) -> Result<(), Out> {
         const READ_DATA: u32 = 0x1;
@@ -2661,7 +2661,7 @@ impl Work<'_, '_> {
 
     /// The source's bytes, then its named streams, its extended attributes, then its attributes and
     /// modified time, into the temporary file; a stop asked between chunks (the time limit acts
-    /// only between files: a file once begun is finished, COPYW-N-7). Ok(Some(note)): every byte is
+    /// only between files: a file once begun is finished). Ok(Some(note)): every byte is
     /// there but the destination could not keep its named streams (`streams_not_copied`, as
     /// the window's copy drops them onto FAT or a share without streams) or its extended attributes
     /// (`ea_not_copied`). A file kept online only (the plan downloads it) is read through a second
@@ -2728,7 +2728,7 @@ impl Work<'_, '_> {
             std::io::copy(&mut sf, &mut df).map_err(|e| write_out(&e))?;
         }
         // Extended attributes (WSL keeps Linux permissions there), as the window's engine carries
-        // them, through the two handles; checked present on the copy (COPYW-N-6).
+        // them, through the two handles; checked present on the copy.
         let eas = copy_eas(src.as_raw_handle() as HANDLE, raw(temp));
         set_basic(raw(temp), si.mtime, si.attrs & KEEP_FILE).map_err(|e| not_done_io(&e))?;
         Ok(if !eas {
@@ -2753,8 +2753,8 @@ impl Work<'_, '_> {
     }
 
     /// SHA-256 of the source (opened again from its handle, past the cache when big, as the
-    /// window) and of the copy (flushed, opened again from its handle past the cache at every size,
-    /// FS7): Some(same), or None when a stop ended it.
+    /// window) and of the copy (flushed, opened again from its handle past the cache at every size):
+    /// Some(same), or None when a stop ended it.
     fn hash_both(&mut self, look: &OwnedHandle, temp: &OwnedHandle, size: u64, cloud: bool) -> std::io::Result<Option<bool>> {
         flush_temp(temp)?;
         self.hash_pair(raw(look), SHARE_ALL, size, raw(temp), SHARE_ALL, cloud)
@@ -2788,7 +2788,7 @@ impl Work<'_, '_> {
     }
 
     /// A move's original deleted once its copy is in place and checked, only when the window's own
-    /// rule says so (`move_::may_delete_source`), never on an assumption (COPYW-N-3):
+    /// rule says so (`move_::may_delete_source`), never on an assumption:
     /// - the copy at the target must still be the one placed (identity, size, time);
     /// - the original, opened for deleting it and held against writers, must still be exactly the
     ///   file the copy read: identity, size, modified AND change time as the placed line recorded
@@ -2845,7 +2845,7 @@ impl Work<'_, '_> {
         let want_id = row.id.as_deref().and_then(parse_id);
         // No reparse point goes but a cloud file (OneDrive's and every cloud-files provider's tag,
         // or a placeholder): a link, an App Execution Alias or any other tag whose data is not the
-        // file's own bytes is kept (COPYP-N-3), as before this round.
+        // file's own bytes is kept, as before this round.
         let reparse_ok = now.attrs & A_REPARSE == 0 || cloud_tag(now.tag) || (now.placeholder() && !now.is_link());
         let same_stamp = stamp.is_some_and(|s| now.stamp() == s || (cloud && (now.size, now.mtime, now.id) == (s.0, s.1, s.3)));
         let unchanged = same_stamp && reparse_ok && now.size == row.size && now.mtime == row.mtime && (want_id.is_none() || now.id == want_id);
@@ -3390,7 +3390,7 @@ fn use_plan_binding(svc: &Services, plan_id: &str, sha: Option<&str>, run: &str)
     Ok(rec)
 }
 
-/// The state an elevated command leaves a recorded run in, kept in its record (COPYE-N-2): an
+/// The state an elevated command leaves a recorded run in, kept in its record: an
 /// elevated resume, discard or undo goes by this state, never by the run's head file (which any
 /// program of the account can rewrite: a done or partly undone run flipped back to paused would
 /// otherwise be carried on).
@@ -3399,7 +3399,7 @@ fn record_state(svc: &Services, run: &str, rec: &mut RunRecord, state: &str) -> 
     svc.store.put(&cs::run_record(run), &rec.text()).map_err(|e| Failure::new("io", "This shell is elevated and the run's state could not be written to VibeCopy's administrators-only record.").with_detail(core::os_words(&std::io::Error::from_raw_os_error(e as i32))))
 }
 
-/// The state an elevated command goes by: the record's (COPYE-N-2), or the head's unelevated.
+/// The state an elevated command goes by: the record's, or the head's unelevated.
 fn trusted_state<'a>(head: &'a Head, rec: Option<&'a RunRecord>) -> &'a str {
     rec.map_or(head.state.as_str(), |r| r.state.as_str())
 }
@@ -3448,7 +3448,7 @@ fn dest_on_server(svc: &Services, plan: &PlanFile) -> bool {
 /// no file there is a copy (or a twin kept beside); a skip only for a link or VibeCopy's own
 /// folders, or by the rule; a replace only under `overwrite`/`overwrite-older`. A plan whose rows
 /// say otherwise was edited (`plan_damaged`). A source row inside VibeCopy's own folders must be
-/// skipped (`own`, COPYW-N-9).
+/// skipped (`own`).
 fn rows_rederived(plan: &PlanFile, own: &[PathBuf], on_server: bool) -> Result<(), Failure> {
     use crate::conflict::{Action, Meta};
     let policy = comp::policy_of(&plan.if_exists);
@@ -3725,7 +3725,7 @@ fn apply_inner(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, ho
     let record = if elevated { Some(use_plan_binding(svc, plan_id, sha.as_deref(), &id)?) } else { None };
     let key = record.as_ref().map(|r| r.key);
     // The run's head first (so a kill right after it leaves a run resume finds), then the plan's
-    // mark, made no-replace, before the first change: a plan is applied once (COPYW-N-8).
+    // mark, made no-replace, before the first change: a plan is applied once.
     let mut head = Head {
         app: comp::APP_NAME.into(),
         format: HEAD_FORMAT,
@@ -3833,7 +3833,7 @@ impl Prior {
     }
 }
 
-/// COPYE-N-1: `resume <plan id>` finds its run through the plan's mark (a file of the user's own
+/// `resume <plan id>` finds its run through the plan's mark (a file of the user's own
 /// folder): the run's head must name that very plan, else the mark points elsewhere (`run_damaged`).
 /// (Elevated, the run's record then binds that plan's bytes: `same_plan_bytes`.)
 fn same_plan_of(head: &Head, which: &str) -> Result<(), Failure> {
@@ -3866,7 +3866,7 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     let mut head = read_head(&c, &id)?;
     same_plan_of(&head, which)?;
     // The elevated-shell rule: an elevated resume carries on only a run an elevated apply recorded,
-    // in the state its record keeps (COPYE-N-2), never the head's word.
+    // in the state its record keeps, never the head's word.
     let mut rec = if cs::bound_shell(svc.elevated) { Some(run_record_of(svc, &id)?) } else { None };
     let state = trusted_state(&head, rec.as_ref()).to_string();
     match state.as_str() {
@@ -3953,7 +3953,7 @@ fn work(svc: &Services, c: &OwnFolder, head: &mut Head, plan: &PlanFile, laid: V
     } else {
         "done".into()
     };
-    // Elevated: the state the run ends in goes into its admin-only record first (COPYE-N-2).
+    // Elevated: the state the run ends in goes into its admin-only record first.
     let recorded = match record.as_mut() {
         Some(r) => record_state(svc, &head.id, r, &head.state),
         None => Ok(()),
@@ -4083,7 +4083,7 @@ pub fn discard(svc: &Services, id: &str) -> core::Outcome<J> {
     let r = (|| -> Result<J, Failure> {
         let o = open_run(svc, id)?;
         let (c, mut head, plan) = (o.c, o.head, o.plan);
-        // Elevated: the state its record keeps (COPYE-N-2).
+        // Elevated: the state its record keeps.
         let state = trusted_state(&head, o.rec.as_ref()).to_string();
         match state.as_str() {
             "running" | "paused" | "partial" => {}
@@ -4160,7 +4160,7 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
         let (c, mut head, plan, chain) = (o.c, o.head, o.plan, o.chain);
         let mut rec = o.rec;
         // Every rule from the PLAN (re-loaded, digest-checked, the head compared with it); elevated,
-        // the state from the run's record (COPYE-N-2).
+        // the state from the run's record.
         let state = trusted_state(&head, rec.as_ref()).to_string();
         if let Some(why) = undo_why(&plan.mode, &plan.if_exists, &state, plan_replaces(&plan)) {
             let msg = match why {
@@ -4206,7 +4206,7 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
             }
             // Only a row the PLAN says had nothing there (a copy, a file kept beside), and only the
             // very file this run made for that row: the placed identity one of the row's own
-            // "made" identities (COPYW-N-2). Anything else is never touched.
+            // "made" identities. Anything else is never touched.
             if !matches!(laid[i].ask, Ask::Copy | Ask::KeepBoth) || !matches!(plan.rows[i].action.as_str(), "copy" | "keep_both") || !st[i].made_ids.contains(&pid) {
                 continue;
             }

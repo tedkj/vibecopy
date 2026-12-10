@@ -69,7 +69,7 @@ pub fn window(prefs: prefs::Store<Prefs>) -> Result<AppWindow, slint::PlatformEr
     ui.global::<Theme>().set_dark(p.dark());
     ui.set_version(VERSION.into());
     // The theme toggle is the controller's (`wire`): its change goes through `change_prefs`, which
-    // tells a prefs.json kept aside (C44). No second handler here to fall back on (R2-COPY-4).
+    // tells a prefs.json kept aside. No second handler here to fall back on.
     ui.on_copy_text(|t| host::copy_text(&t).is_ok());
     ui.global::<Fmt>().on_elide(|s, n| format::elide_middle(&s, n.max(1) as usize).into());
     Ok(ui)

@@ -320,7 +320,7 @@ export component AppWindow inherits Window {
     // under the scrim, inert: Tab cannot reach their buttons. The controller shows at most 3,
     // and each is at most a third of the room above the status line, so the column always fits
     // with every Dismiss button (at a toast's top) inside the window, whatever the text: a
-    // longer one is cut at the bottom, and its Copy still gives all of it (RRF6-1).
+    // longer one is cut at the bottom, and its Copy still gives all of it.
     VerticalLayout {
         x: root.width - self.width - 14px;
         y: root.height - self.height - 40px;

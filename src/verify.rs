@@ -3,7 +3,7 @@
 //! whole); with Verify on, both files are also read back and hashed with SHA-256 (Windows' own
 //! CNG implementation, streamed in 4 MB chunks: no crate, hardware-accelerated where the CPU
 //! has it). The copy is read past Windows' file cache at every size, so Verify reads what is on
-//! the drive (FS7); the original only when big, as it was copied.
+//! the drive; the original only when big, as it was copied.
 
 use crate::copy::{BIG, Control, Stat};
 use std::io::{self, Read};
@@ -103,7 +103,7 @@ impl Drop for Aligned {
 /// Read size: big enough that an unbuffered read is not one disk round trip per megabyte.
 const CHUNK: usize = 4 << 20;
 
-/// Open a file to be hashed. `from_disk` (the copy's side, FS7): always without Windows' file
+/// Open a file to be hashed. `from_disk` (the copy's side): always without Windows' file
 /// cache (`FILE_FLAG_NO_BUFFERING`), so the bytes come from the drive, not from the memory the
 /// copy just wrote them through; the file system writes any of the file's pages still waiting in
 /// the cache out to the drive first, then reads the drive. Otherwise (the original's side) only

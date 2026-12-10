@@ -36,7 +36,7 @@ pub struct Probe {
 
 pub(crate) struct Form {
     /// This opening's own number (`next_seq`, never used again): a drag's mode goes only to the
-    /// dialog it was seen over (RRF4-1).
+    /// dialog it was seen over.
     pub id: u64,
     pub sources: Vec<PathBuf>,
     /// The walk of the sources (None while it runs).
@@ -49,7 +49,7 @@ pub(crate) struct Form {
     pub probe_for: Option<(PathBuf, Option<PathBuf>)>,
     pub pick_seq: u64,
     /// The text the app put into the field (a pick, a recent one): while the field holds it,
-    /// it is exact; anything else was typed (decision R2-COPY-1).
+    /// it is exact; anything else was typed.
     pub set: Option<String>,
     /// A pick refused (its name cannot be text), with the field text it left: said while the
     /// field still holds that.
@@ -81,7 +81,7 @@ impl Drop for Form {
 }
 
 /// Look at a destination (on a worker). Typed text ending in blanks (`trimmed`): the folder with
-/// the blanks only when it is there as typed (decision R2-COPY-1).
+/// the blanks only when it is there as typed.
 pub fn probe(asked: &Path, trimmed: Option<&Path>) -> Probe {
     let dest = match trimmed {
         Some(t) if crate::copy::stat(&paths::long(asked)).is_err() => t,
@@ -95,7 +95,7 @@ fn look(dest: &Path) -> Probe {
     let root_st = crate::copy::stat(&paths::long(&root));
     let root_ok = root_st.as_ref().map(|s| s.dir).unwrap_or(false);
     let st = crate::copy::stat(&paths::long(dest));
-    // Unknown is its own answer (C23): only "not found" means "not there" or "will be made".
+    // Unknown is its own answer: only "not found" means "not there" or "will be made".
     let gone = |e: &std::io::Error| crate::copy::is_gone(e) || crate::copy::is_drive_gone(e);
     let unknown = match (&root_st, &st) {
         (Err(e), _) if !gone(e) => Some(format!("{}: {}", paths::shown(&root), crate::copy::describe(e))),
@@ -111,7 +111,7 @@ fn look(dest: &Path) -> Probe {
 }
 
 /// The dialog's verdict: a line, its kind (0 neutral, 1 ok, 3 warn, 4 error), and whether
-/// Start may go. `typed`: the text was typed, not put there by a pick (decision R2-COPY-1).
+/// Start may go. `typed`: the text was typed, not put there by a pick.
 pub fn check(sources: &[PathBuf], walked: Option<&[job::Item]>, dest_text: &str, typed: bool, mode: Mode, probe: Option<&Probe>) -> (String, i32, bool) {
     if dest_text.trim().is_empty() {
         return ("Choose where they go: type a folder, browse, or pick a recent one.".into(), 0, false);
@@ -342,8 +342,8 @@ impl App {
         if let (true, Some(p)) = (ok, path) {
             // Into the field as it is: the field's text is what the job goes to, so it is never
             // cleaned for display (a name with a zero-width character is another folder), and a
-            // trailing dot or space stays (R2-COPY-1). A name text cannot hold (a lone surrogate)
-            // would be a lookalike: refused, said in the dialog (R2-COPY-2).
+            // trailing dot or space stays. A name text cannot hold (a lone surrogate)
+            // would be a lookalike: refused, said in the dialog.
             let short = paths::short(&p);
             let (text, refused) = match short.to_str() {
                 Some(s) => (s.to_string(), None),

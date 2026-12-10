@@ -35,7 +35,7 @@ pub trait Disk: Send + Sync {
     fn remove_dir(&self, path: &Path) -> io::Result<()>;
     fn create_dir(&self, path: &Path) -> io::Result<()>;
     fn stat(&self, path: &Path) -> io::Result<Stat>;
-    /// SHA-256 of a file. `from_disk`: the copy's side, read past Windows' cache (FS7).
+    /// SHA-256 of a file. `from_disk`: the copy's side, read past Windows' cache.
     fn hash(&self, path: &Path, from_disk: bool, ctl: &Control, read: &dyn Fn(u64)) -> io::Result<Option<Digest>>;
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>>;
     fn copy_dir_attributes(&self, src: &Path, dst: &Path);
@@ -160,7 +160,7 @@ pub enum Fault {
     FailMkdir(i32),
     /// Listing this folder fails.
     FailList(i32),
-    /// Listing this folder also gives these names (files), as a server might (IN-VibeCopy-3).
+    /// Listing this folder also gives these names (files), as a server might.
     Names(Vec<OsString>),
     /// Right after the copy is put in place under this name, this file (its original) is
     /// changed: someone saved it just then.

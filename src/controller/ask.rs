@@ -31,7 +31,7 @@ impl App {
         // Everything read under the job's lock first; the window is filled after it is let go.
         let (name, folder, there, size, mtime, more, job, layout) = {
             let j = sh.lock().unwrap();
-            // The item list may have grown in between (a retry's walk, FS1): asked again.
+            // The item list may have grown in between (a retry's walk): asked again.
             let Some(it) = j.items.get(i).filter(|it| it.state == ItemState::Conflict) else { return };
             let parents = crate::scan::parents(&j.items);
             let target = crate::run::target_of(&j, &parents, i);
@@ -85,7 +85,7 @@ impl App {
         let all = self.ui.global::<Ask>().get_all();
         let requeue = self.shared(id).is_some_and(|sh| {
             let mut j = sh.lock().unwrap();
-            // Items were put in between since it was asked (a retry's walk, FS1): index `i` may
+            // Items were put in between since it was asked (a retry's walk): index `i` may
             // be another file now. Nothing is answered; the question comes up again.
             if j.layout != layout {
                 return false;

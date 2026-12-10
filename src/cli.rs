@@ -16,7 +16,7 @@ pub struct Args {
 }
 
 /// Absolute, `.` and `..` resolved (as text: nothing is looked at), every name exact: a folder
-/// `end ` sent from Explorer is that folder, not `end` (review 2, R2-COPY-1; `std::path::absolute`
+/// `end ` sent from Explorer is that folder, not `end` (`std::path::absolute`
 /// drops a trailing dot or space). A drive-relative `D:x` is left to Windows.
 pub fn absolute(p: &Path, cwd: &Path) -> PathBuf {
     let joined = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
@@ -51,8 +51,8 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            // The option as typed, cut in the middle: a toast never echoes a whole command line
-            // (RRF6-1).
+            // The option as typed, cut in the middle: a toast never echoes a whole command
+            // line.
             Error::Unknown(s) => write!(f, "Unknown option {}. Use: VibeCopy.exe --to <folder> [--move] [--verify] <files...>", crate::format::elide_middle(&crate::paths::clean(s), 40)),
             Error::Usage(s) => f.write_str(s),
         }

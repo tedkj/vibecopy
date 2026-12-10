@@ -63,7 +63,7 @@ pub fn shown(p: &Path) -> String {
 /// Text from outside (file names) as the window may show it: control characters become
 /// U+FFFD, so a name cannot break a line or a report; the format characters that change how
 /// text reads unseen go (bidi overrides and isolates: `invoice\u{202E}fdp.exe` reads
-/// "invoiceexe.pdf"; zero-width spaces, the word joiner, the BOM; family sweep 2, C49). The
+/// "invoiceexe.pdf"; zero-width spaces, the word joiner, the BOM). The
 /// joiners U+200C (ZWNJ) and U+200D (ZWJ) stay: emoji sequences and Persian, Arabic and Indic
 /// names need them (family rule, 2026-10-20).
 pub fn clean(s: &str) -> String {
@@ -118,14 +118,14 @@ pub fn clean_wide(w: &[u16], max: usize) -> String {
 /// Characters that change how the text around them reads without showing themselves: controls,
 /// bidirectional embeddings, overrides, isolates and marks, zero-width spaces and line
 /// separators, the soft hyphen and the Unicode tag characters (U+E0000..U+E007F). The template's
-/// set (the VibeWare template's, IN-VibeCopy-4); `clean` shows a control as U+FFFD.
+/// set (the VibeWare template's); `clean` shows a control as U+FFFD.
 fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
 }
 
 /// One plain name, as Windows takes it in a folder: not empty, not `.` or `..`, and no
-/// separator, colon (a drive, a stream) or NUL in it (IN-VibeCopy-1, IN-VibeCopy-3).
+/// separator, colon (a drive, a stream) or NUL in it.
 pub fn plain_name(n: &OsStr) -> bool {
     let w = units(n);
     !w.is_empty() && w != ascii(".") && w != ascii("..") && !w.iter().any(|&u| u == 0 || u == b'\\' as u16 || u == b'/' as u16 || u == b':' as u16)
@@ -284,7 +284,7 @@ pub fn drive_key(path: &Path) -> String {
 
 /// `.`, `..` and empty parts resolved as text, every name kept exactly. Windows' own resolving
 /// (GetFullPathNameW, behind `std::path::absolute`) drops a trailing dot or space from a name:
-/// `E:\Backup\end.` would become `E:\Backup\end`, another folder (C34). A `\\?\` path is literal
+/// `E:\Backup\end.` would become `E:\Backup\end`, another folder. A `\\?\` path is literal
 /// and stays as it is.
 pub fn resolve(p: &Path) -> PathBuf {
     use std::path::{Component, Prefix};
@@ -310,7 +310,7 @@ pub fn resolve(p: &Path) -> PathBuf {
     PathBuf::from(head)
 }
 
-/// What a typed folder path is taken to mean (decision R2-COPY-1): the text exactly, and, when
+/// What a typed folder path is taken to mean: the text exactly, and, when
 /// it ends in blanks, the path without them. Which one is meant is the disk's answer, asked on a
 /// worker: the blanks stay only when that folder is there as typed.
 pub fn typed(input: &str) -> Result<(PathBuf, Option<PathBuf>), String> {
@@ -326,12 +326,12 @@ pub fn typed(input: &str) -> Result<(PathBuf, Option<PathBuf>), String> {
 }
 
 /// Why VibeCopy will not take a folder whose path its text cannot hold (a lone surrogate in a
-/// name): as text it would point at a lookalike (R2-COPY-2, C17).
+/// name): as text it would point at a lookalike.
 pub fn unreadable(p: &Path) -> String {
     format!("{} has a character in its name VibeCopy cannot read. Rename it in Explorer, then pick it again.", shown(p))
 }
 
-/// Why Explorer cannot open this folder, if it cannot (C35): it drops a trailing dot or space
+/// Why Explorer cannot open this folder, if it cannot: it drops a trailing dot or space
 /// from a name, cannot reach a device name (`aux`, `nul.txt`), and stops at 260 characters.
 pub fn explorer_refuses(p: &Path) -> Option<String> {
     let plain = short(p);
@@ -358,7 +358,7 @@ pub fn explorer_refuses(p: &Path) -> Option<String> {
 
 /// A folder path as the app keeps it: absolute, backslashes, no trailing separator (except a
 /// drive root, `D:\`), `..` and `.` resolved, every name exact (a trailing dot or space is part
-/// of a name, C34; only blanks before it, quotes around it and a pasted line end go). Plain text
+/// of a name; only blanks before it, quotes around it and a pasted line end go). Plain text
 /// in, so no file is looked at. Picked, recent and `--to` paths are taken this way; typed ones
 /// through `typed`.
 pub fn normalize(input: &str) -> Result<PathBuf, String> {
@@ -376,7 +376,7 @@ pub fn normalize(input: &str) -> Result<PathBuf, String> {
     }
     if !(drive && (b.len() == 2 || b[2] == b'\\')) && !unc {
         // The text as typed or sent, cut in the middle: a `--to` refusal never echoes a whole
-        // command line (RRF6-1).
+        // command line.
         return Err(format!("\"{}\" is not a full folder path (like E:\\Backup or \\\\server\\share\\folder).", crate::format::elide_middle(&clean(&t), 60)));
     }
     let full = if drive && b.len() == 2 { format!("{t}\\") } else { t.clone() };
