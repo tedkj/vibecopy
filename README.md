@@ -231,19 +231,34 @@ And an `apply` of a plan, trimmed the same way:
   unfinished) in `%LOCALAPPDATA%\com.tedkj.vibecopy`; the command line's plans in `plans` there,
   its copy runs (each run's record and journal, kept 90 days after it ends) in `copies`, and its
   background runs' files in `runs`.
+- **Portable:** run from a USB stick (or with a file named `portable` next to the exe) it keeps
+  all of that in `VibeCopy-data` beside the exe instead, and writes nothing to the PC's profile or
+  registry, except the elevated command line's admin-only key below. A path on the stick itself
+  (a queued job's sources, destination and parts, a recent destination) is remembered without its
+  drive letter, so the queue still finds it when the stick gets another letter. A queue paused on
+  one PC and resumed on another names that PC's folders for everything off the stick: a copy whose
+  places are not there, or are other files now, stops and says so, as after any change. A portable
+  copy runs beside an installed one, each with its own window and queue. It has no Send to entry
+  (only the installer adds one). What stays on the PC: what Windows records of every program run
+  (Prefetch, recent-programs lists) and the short-lived note Restart Manager leaves when VibeCopy
+  asks who holds a file. On a stick that cannot be written, the settings it finds there are used,
+  changes last until VibeCopy closes, and copies run but no queue is kept.
 - What you copy with the command line: only at the destination a plan names, only what that plan
   says (and with `--move`, the originals it checked).
 - The installer adds a Start menu shortcut and a VibeCopy entry in Explorer's Send to menu.
   Uninstalling removes the app, its command line, the uninstaller, the licence files, both
   shortcuts and the install folder when nothing else is left in it. Your settings in
   `%APPDATA%\com.tedkj.vibecopy` and everything in `%LOCALAPPDATA%\com.tedkj.vibecopy` (the queue,
-  the command line's plans, copy runs and background runs) stay, so a reinstall finds them. Delete
+  the command line's plans, copy runs and background runs) stay, so a reinstall finds them. A
+  `VibeCopy-data` folder beside the exe stays too, and the uninstaller says where it is. Delete
   those folders yourself to remove everything.
 - An entry under Installed apps, in this user's part of the registry
   (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\VibeCopy`), which uninstalling removes.
 - Only when the command line runs in a shell started as administrator: a small admin-only key,
   `HKLM\SOFTWARE\VibeCopy\CommandLine` (see above). The uninstaller runs without admin rights and
-  cannot remove it; an administrator can, with `reg delete "HKLM\SOFTWARE\VibeCopy" /f`.
+  cannot remove it; an administrator can, with `reg delete "HKLM\SOFTWARE\VibeCopy" /f`. A portable
+  copy writes it too, on the PC where the elevated command ran, so a plan made elevated on one PC
+  cannot be applied on another: plan again there.
 
 ## Privacy
 
@@ -270,6 +285,11 @@ Get-FileHash .\VibeCopy_0.2.4_x64-setup.exe
 Builds are not reproducible yet. The hash and the signature show that your download is the
 published file. They do not show that it was built from this source.
 
+There is a portable copy too, `VibeCopy_<version>_x64-portable.zip`, on the same release page: the
+same two signed exes with a file named `portable` beside them, and no installer. Unzip it anywhere
+and start `VibeCopy.exe`; it keeps what it saves in `VibeCopy-data` next to the exe. Its SHA-256 is in
+`SHA256SUMS.txt` as well.
+
 ## Building from source
 
 You need Rust on Windows (the MSVC target). `rust-toolchain.toml` pins Rust 1.99.1, and rustup
@@ -292,7 +312,8 @@ the UI toolkit (Slint) pulls in. Those have no fixed version upstream yet.
 ### Building the installer
 
 `installer\build.ps1` builds the app and its installer,
-`target\release\bundle\VibeCopy_<version>_x64-setup.exe`. It needs the official NSIS 3.13:
+`target\release\bundle\VibeCopy_<version>_x64-setup.exe`, and the portable zip beside it. It
+needs the official NSIS 3.13:
 download `nsis-3.13.zip` from SourceForge (SHA-256
 `ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8`) and unpack it to
 `_tools\nsis-3.13` in the folder that holds this repository (`..\_tools\nsis-3.13`). The script

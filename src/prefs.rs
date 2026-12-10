@@ -38,6 +38,9 @@ pub struct Store<T> {
     aside: Arc<AtomicBool>,
     /// A garbled file was kept aside and replaced that nobody has told the user about yet.
     kept_aside: Arc<AtomicBool>,
+    /// Never written (a portable copy whose folder cannot be written): the saved file is read,
+    /// the changes live in memory and are lost at exit; nothing moved aside.
+    memory_only: bool,
 }
 
 impl<T> Clone for Store<T> {
@@ -52,6 +55,7 @@ impl<T> Clone for Store<T> {
             noted: self.noted.clone(),
             aside: self.aside.clone(),
             kept_aside: self.kept_aside.clone(),
+            memory_only: self.memory_only,
         }
     }
 }
@@ -122,7 +126,18 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
             noted: Default::default(),
             aside: Default::default(),
             kept_aside: Default::default(),
+            memory_only: false,
         }
+    }
+
+    /// A store that reads `path` but never writes anything (a portable copy on a write-protected
+    /// stick): the window's changes live in memory and are lost at exit.
+    pub fn memory_only(path: PathBuf) -> Store<T> {
+        Store { memory_only: true, ..Store::new(path) }
+    }
+
+    pub fn is_memory_only(&self) -> bool {
+        self.memory_only
     }
 
     pub fn path(&self) -> &Path {
@@ -202,6 +217,16 @@ impl<T: Serialize + DeserializeOwned + Default + Clone + PartialEq + Send + 'sta
         let _w = lock(&self.write);
         let n = lock(&self.changes).len();
         if n == 0 {
+            return;
+        }
+        if self.memory_only {
+            // In `view`'s lock order: the changes either still queued or in `own`.
+            let mut changes = lock(&self.changes);
+            let todo: Vec<Change<T>> = changes.drain(..n).collect();
+            let mut own = lock(&self.own);
+            for f in &todo {
+                f(&mut own);
+            }
             return;
         }
         let base = match std::fs::read(&self.path) {

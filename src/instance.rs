@@ -32,6 +32,24 @@ use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcess, INF
 /// The name the shipped app uses.
 pub const NAME: &str = "com.tedkj.vibecopy";
 
+/// The single-instance name for a copy in `mode` whose data folder is `local`: `NAME` for an
+/// installed copy; a portable copy's carries its data folder (FNV-1a of its path, any case), so
+/// one window runs per data folder, a portable one beside an installed one, and a second start
+/// of a copy hands its files to that copy's own window and inbox.
+pub fn name_for(mode: &crate::portable::Mode, local: &Path) -> String {
+    if !mode.portable() {
+        return NAME.to_string();
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for u in local.to_string_lossy().to_lowercase().encode_utf16() {
+        for b in u.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{NAME}.portable.{h:016x}")
+}
+
 pub struct Instance {
     event: HANDLE,
     /// A second start whose message was not taken: it holds the session's event, and
@@ -720,18 +738,26 @@ impl Drop for Instance {
 
 /// A lock file's handle, held for as long as the lock is. The file is opened with no sharing:
 /// the handle is the lock, so the OS lets go when the holder drops it or its process ends, and a
-/// file left behind locks nothing. Its descriptor is this user's own at medium (`lock_file`), so
-/// a sandbox of this user can neither open it nor hold the lock, while an elevated and a normal
-/// instance share it.
-pub struct Lock(HANDLE);
+/// file left behind locks nothing. An installed copy's descriptor is this user's own at medium
+/// (`lock_file`), so a sandbox of this user can neither open it nor hold the lock, while an
+/// elevated and a normal instance share it. A portable copy's is a plain file of its data folder
+/// (`plain_lock`), deleted when it is let go.
+pub struct Lock {
+    /// `lock_file`'s handle (null for a portable copy's lock).
+    handle: HANDLE,
+    /// `plain_lock`'s, which lets go and deletes the file when it drops.
+    _plain: Option<crate::cli_guard::Lock>,
+}
 
 // A file handle: usable from any thread.
 unsafe impl Send for Lock {}
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        // SAFETY: opened by `lock_file`, closed once.
-        unsafe { CloseHandle(self.0) };
+        if !self.handle.is_null() {
+            // SAFETY: opened by `lock_file`, closed once.
+            unsafe { CloseHandle(self.handle) };
+        }
     }
 }
 
@@ -762,7 +788,7 @@ fn lock_file(path: &Path, me: Option<&User>) -> std::io::Result<Lock> {
     if h == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error());
     }
-    let lock = Lock(h);
+    let lock = Lock { handle: h, _plain: None };
     // SAFETY: the handle above (WRITE_DAC for the DACL, WRITE_OWNER for the label); a
     // descriptor that lives through the call.
     if unsafe { SetKernelObjectSecurity(h, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION, sd.0) } == 0 {
@@ -771,13 +797,41 @@ fn lock_file(path: &Path, me: Option<&User>) -> std::io::Result<Lock> {
     Ok(lock)
 }
 
+/// A portable copy's lock file `name` in its data folder `local`: the family's own-folder lock
+/// (`cli_guard::OwnFolder::lock_or_busy`), a plain file opened by the folder's handle with no
+/// sharing and deleted when it is let go, a link or a hard link at the name refused. It keeps the
+/// folder's inherited ACL and sets no descriptor of its own, so it works on FAT32 and exFAT
+/// (which keep none) and for whichever Windows account the stick is used under. The one folder
+/// above `local` (the copy's `-data` folder) is made first when missing, never the folders above
+/// it. Held by another: ERROR_SHARING_VIOLATION, as an installed copy's lock answers (`busy`).
+fn plain_lock(local: &Path, name: &str) -> std::io::Result<Lock> {
+    use crate::cli_guard::AtError;
+    if let Some(up) = local.parent() {
+        match std::fs::create_dir(up) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+    }
+    let folder = crate::cli_guard::own_folder(local, &[], true).map_err(|r| std::io::Error::other(format!("its folder is refused: {}", r.word())))?;
+    match folder.lock_or_busy(name) {
+        Ok(l) => Ok(Lock { handle: std::ptr::null_mut(), _plain: Some(l) }),
+        Err(AtError::Busy) => Err(std::io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32)),
+        Err(AtError::Io(e)) => Err(e),
+        Err(e) => Err(std::io::Error::other(format!("it is refused: {}", e.word()))),
+    }
+}
+
 // ---- End of the shared part. ----
 
 /// Take the queue lock in the app's data folder `local` (`queue.lock`; made when missing), for as
 /// long as the app runs: the VibeCopy that has it owns `queue.json`, and is the only one
-/// that reads or writes it. Err: another VibeCopy of this user has it (`busy`), or it cannot be
+/// that reads or writes it. `portable`: a portable copy's plain lock (`plain_lock`); else this
+/// user's own (`lock_file`). Err: another VibeCopy of this user has it (`busy`), or it cannot be
 /// made.
-pub fn lock_queue(local: &Path) -> std::io::Result<Lock> {
+pub fn lock_queue(local: &Path, portable: bool) -> std::io::Result<Lock> {
+    if portable {
+        return plain_lock(local, "queue.lock");
+    }
     lock_file(&local.join("queue.lock"), User::current().as_ref())
 }
 
@@ -795,15 +849,17 @@ pub enum Guest {
     Held(Vec<String>),
     /// Another error: its folder cannot be made, access is denied, and so on.
     Failed(std::io::Error),
+    /// A portable copy whose folder cannot be written: no queue is kept, so none is locked.
+    ReadOnly,
 }
 
 /// Take the queue lock (`lock_queue`). Held by another VibeCopy: a guest at once. Held by
 /// a program that is not known to be VibeCopy: waited for, up to `wait` (a scanner or a sync tool
 /// often has a file open briefly), then a guest. Any other error: a guest at once.
-pub fn take_queue(local: &Path, wait: std::time::Duration) -> Result<Lock, Guest> {
+pub fn take_queue(local: &Path, wait: std::time::Duration, portable: bool) -> Result<Lock, Guest> {
     let t0 = std::time::Instant::now();
     loop {
-        let e = match lock_queue(local) {
+        let e = match lock_queue(local, portable) {
             Ok(lock) => return Ok(lock),
             Err(e) => e,
         };

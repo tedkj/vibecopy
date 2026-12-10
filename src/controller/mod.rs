@@ -58,7 +58,15 @@ pub struct Env {
     pub clock: Rc<dyn Fn() -> f64>,
     /// About's link and its install check (`about`); the tests hand in fakes.
     pub about: About,
+    /// Installed or portable (`portable::detect`, decided once in `main`).
+    pub mode: crate::portable::Mode,
+    /// A portable copy's drive letter: a path on it is kept as `?:\rest` (the queue, the recent
+    /// destinations). None for an installed copy, which keeps paths as they are.
+    pub drive: Option<char>,
 }
+
+/// What a portable copy leaves on the PC anyway, said in its chip's tip.
+pub const PORTABLE_TRACE: &str = "Nothing goes to this PC's profile or registry, but Windows still records that a program ran (Prefetch, recent-programs lists), and Restart Manager, which tells who holds a file, leaves a short-lived note in the registry.";
 
 pub(crate) enum Msg {
     Ended { id: u64, end: End },
@@ -187,7 +195,7 @@ pub(crate) fn guest_part(id: u64, part: &Path) -> bool {
 /// The queue file's body: every unfinished job, each copied under its own lock and serialized
 /// after it is let go, so the window's refresh and the copy's progress, which take the same
 /// lock, never wait for the JSON of a long item list.
-fn encode(next_id: u64, jobs: &[Shared]) -> Option<Vec<u8>> {
+fn encode(next_id: u64, jobs: &[Shared], drive: Option<char>) -> Option<Vec<u8>> {
     let mut parts: Vec<Vec<u8>> = Vec::new();
     for sh in jobs {
         let j = {
@@ -197,6 +205,8 @@ fn encode(next_id: u64, jobs: &[Shared]) -> Option<Vec<u8>> {
             }
             g.clone()
         };
+        // A portable copy's paths on its own drive as `?:\rest`.
+        let j = job::kept(j, drive);
         if let Ok(b) = serde_json::to_vec(&j) {
             parts.push(b);
         }
@@ -282,10 +292,13 @@ impl App {
         // One writer of queue.json: the VibeCopy that has the queue lock. Any other runs
         // as a guest (a second instance under a squat, or elevated beside a normal one), and
         // knows why.
-        let (queue_lock, guest) = match crate::instance::take_queue(&env.local, QUEUE_WAIT) {
+        // A portable copy that cannot write its folder keeps no queue: a guest, by that reason.
+        let taken = if matches!(env.mode, crate::portable::Mode::ReadOnly { .. }) { Err(crate::instance::Guest::ReadOnly) } else { crate::instance::take_queue(&env.local, QUEUE_WAIT, env.mode.portable()) };
+        let (queue_lock, guest) = match taken {
             Ok(l) => (Some(l), None),
             Err(why) => (None, Some(why)),
         };
+        let drive = env.drive;
         let saver = if guest.is_some() { Saver::guest(env.local.join("queue.json")) } else { Saver::new(env.local.join("queue.json")) };
         let saving = Arc::new(Saving::default());
         let save_thread = {
@@ -303,7 +316,7 @@ impl App {
                         n.dirty = false;
                         (saving.seq.fetch_add(1, Ordering::SeqCst) + 1, n.next_id, n.jobs.clone())
                     };
-                    saver.write(seq, encode(next_id, &jobs));
+                    saver.write(seq, encode(next_id, &jobs, drive));
                 }
             })
         };
@@ -366,7 +379,14 @@ impl App {
     /// Start: the queue from last time comes back paused, offered.
     pub fn boot(&self) {
         if self.prefs.broken() {
-            self.toast("prefs.json could not be read: the settings are back to their defaults, and the old file will be kept as prefs.json.broken.", ToastKind::Error);
+            // A memory-only store never moves the file aside.
+            let aside = if self.prefs.is_memory_only() { "" } else { ", and the old file will be kept as prefs.json.broken" };
+            self.toast(format!("prefs.json could not be read: the settings are back to their defaults{aside}."), ToastKind::Error);
+        }
+        if let Some(crate::instance::Guest::ReadOnly) = &self.guest {
+            self.toast("Portable, read-only: settings and the queue will not be kept.", ToastKind::Info);
+            self.refresh();
+            return;
         }
         if let Some(why) = &self.guest {
             // "Another VibeCopy" only when its holder is one.
@@ -375,12 +395,13 @@ impl App {
                 crate::instance::Guest::Held(names) if names.is_empty() => "The saved queue's lock file is in use.".to_string(),
                 crate::instance::Guest::Held(names) => format!("The saved queue's lock file is in use by {}.", names.join(", ")),
                 crate::instance::Guest::Failed(e) => format!("The saved queue cannot be used ({}).", crate::copy::describe(e)),
+                crate::instance::Guest::ReadOnly => String::new(),
             };
             self.toast(format!("{first} Copies you start here still run, but they are not saved: if this window closes or crashes, they are not offered again."), ToastKind::Error);
             self.refresh();
             return;
         }
-        match job::load(self.saver.path()) {
+        match job::load(self.saver.path(), self.env.drive) {
             Loaded::Nothing => {}
             Loaded::Jobs(saved) => self.take_saved(saved),
             Loaded::Broken(aside) => self.said_broken(&aside),
@@ -490,7 +511,7 @@ impl App {
         if !self.saver.blocked.load(Ordering::SeqCst) {
             return false;
         }
-        match job::load(self.saver.path()) {
+        match job::load(self.saver.path(), self.env.drive) {
             Loaded::Unreadable(_) => return false,
             Loaded::Nothing => {}
             Loaded::Jobs(saved) => self.take_saved(saved),
@@ -663,11 +684,19 @@ impl App {
         // Kept exactly (picked again, it is the folder): never the cleaned display form, and
         // never a lossy one (a name text cannot hold is refused before it gets here).
         let Some(d) = paths::short(dest).to_str().map(str::to_string) else { return };
+        // A portable copy keeps one on its own drive as `?:\rest`.
+        let drive = self.env.drive;
         self.change_prefs(move |p| {
-            p.recent.retain(|r| !paths::same_path(Path::new(r), Path::new(&d)));
-            p.recent.insert(0, d.clone());
+            p.recent.retain(|r| crate::portable::resolve_root(r, drive).is_none_or(|r| !paths::same_path(&r, Path::new(&d))));
+            p.recent.insert(0, crate::portable::keep_root(&d, drive));
             p.recent.truncate(crate::RECENT);
         });
+    }
+
+    /// The recent destinations as paths of today: a portable copy's `?:\rest` on its drive now;
+    /// one an installed copy cannot place (`?:\`) is left out.
+    pub(crate) fn recent(&self) -> Vec<String> {
+        self.prefs.view().recent.iter().filter_map(|r| crate::portable::resolve_root(r, self.env.drive)).filter_map(|p| p.to_str().map(str::to_string)).collect()
     }
 
     /// One change to the prefs: kept by the store until written, and put onto the file as read
@@ -1072,7 +1101,7 @@ impl App {
         self.retry_queue();
         let jobs: Vec<Shared> = self.entries.borrow().iter().map(|e| e.shared.clone()).collect();
         let seq = self.saving.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        self.saver.write(seq, encode(self.next_id.get(), &jobs));
+        self.saver.write(seq, encode(self.next_id.get(), &jobs, self.env.drive));
     }
 
     // ---------- quitting ----------

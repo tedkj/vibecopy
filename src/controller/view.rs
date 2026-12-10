@@ -307,7 +307,15 @@ impl App {
             1 => "1 job was left unfinished when VibeCopy closed. It waits, paused, where it stopped.".into(),
             n => format!("{n} jobs were left unfinished when VibeCopy closed. They wait, paused, where they stopped.").into(),
         });
-        ui.set_status_left(SharedString::from(self.note.borrow().as_str()));
+        // A portable copy says so first.
+        let note = self.note.borrow();
+        let left = match (self.env.mode.portable(), note.is_empty()) {
+            (false, _) => note.clone(),
+            (true, true) => "Portable".to_string(),
+            (true, false) => format!("Portable · {note}"),
+        };
+        drop(note);
+        ui.set_status_left(SharedString::from(left));
         ui.set_status_right(match states.len() {
             0 => SharedString::new(),
             n => jobs(n as u64).into(),

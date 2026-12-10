@@ -1,6 +1,6 @@
 // VibeCopy's main window. Layout and drawing only; every decision is made in Rust.
 
-import { Theme, Type, Icons, Icon, Chamfer, IconButton, Button, ButtonKind, TipLayer, Toast, ToastKind, Menu, MenuEntry } from "@vibeware";
+import { Theme, Type, Icons, Icon, Chamfer, IconButton, Button, ButtonKind, TipLayer, Toast, ToastKind, Menu, MenuEntry, TipArea } from "@vibeware";
 import { Brand, AboutDialog, CheckRow } from "brand.slint";
 import { JobRow, FileRow, Tile, Fmt, NewJob, Ask } from "types.slint";
 import { Summary, JobList, DropZone } from "queue.slint";
@@ -17,6 +17,36 @@ export struct ToastItem {
     action: string,
 }
 
+// "Portable": the copy runs from a stick, settings beside the exe (VibeRepos').
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <string> tooltip;
+    height: 22px;
+    width: lay.preferred-width;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    accessible-description: root.tooltip;
+    Chamfer {
+        width: 100%;
+        height: 100%;
+        stroke: Theme.line-strong;
+        cut: 5px;
+    }
+    lay := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            font-family: Type.mono;
+            font-size: Type.small;
+            color: Theme.ink-2;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    TipArea { tooltip: root.tooltip; }
+}
+
 export component AppWindow inherits Window {
     title: "VibeCopy";
     icon: @image-url("../assets/app-128.png");
@@ -31,6 +61,9 @@ export component AppWindow inherits Window {
 
     in property <string> version;
     in property <string> status-left;
+    // A portable copy: the chip in the bar and its tip (where the settings are kept).
+    in property <bool> portable;
+    in property <string> portable-tip;
     in property <string> status-right;
     in property <[ToastItem]> toasts;
     in-out property <bool> about-open;
@@ -160,6 +193,10 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     Brand {}
                     Rectangle { horizontal-stretch: 1; }
+                    if root.portable: VerticalLayout {
+                        alignment: center;
+                        Badge { text: "Portable"; tooltip: root.portable-tip; }
+                    }
                     VerticalLayout {
                         alignment: center;
                         Button {

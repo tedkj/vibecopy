@@ -205,10 +205,11 @@ impl App {
         g.set_mode(if mode == Mode::Move { 1 } else { 0 });
         g.set_verify(p.verify);
         g.set_policy(p.policy.clamp(0, 4));
-        let first = p.recent.first().cloned().unwrap_or_default();
+        let recent = self.recent();
+        let first = recent.first().cloned().unwrap_or_default();
         g.set_dest(first.as_str().into());
         // Shown cleaned; a pick takes the stored text (by its index), exactly.
-        super::view::sync(&self.view.recent, p.recent.iter().map(|r| SharedString::from(paths::clean(r))).collect());
+        super::view::sync(&self.view.recent, recent.iter().map(|r| SharedString::from(paths::clean(r))).collect());
         *self.form.borrow_mut() =
             Some(Form { id: self.next_seq(), sources: Vec::new(), walked: None, walk_seq: 0, walk_ctl: Arc::new(Control::default()), probe: None, probe_seq: 0, probe_for: None, pick_seq: 0, set: Some(first), refused: None });
         self.form_add_sources(sources);
@@ -362,8 +363,7 @@ impl App {
     }
 
     pub(crate) fn form_pick_recent(&self, i: i32) {
-        let p = self.prefs.view();
-        if let Some(r) = p.recent.get(i.max(0) as usize) {
+        if let Some(r) = self.recent().get(i.max(0) as usize) {
             if let Some(f) = self.form.borrow_mut().as_mut() {
                 f.set = Some(r.clone());
                 f.refused = None;

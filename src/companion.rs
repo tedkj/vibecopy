@@ -444,6 +444,15 @@ pub struct Services {
     /// The app's folders (`folders`): plan files go to `local_data\plans`; the queue file is
     /// `local_data\queue.json`.
     pub paths: crate::host::Paths,
+    /// The other copy's folders on this PC (an installed copy's beside the exe, a portable copy's
+    /// in the profile): never written into, protected as the own ones are.
+    pub also: Vec<PathBuf>,
+    /// A portable copy's exe folder: its VibeCopy-data is made right before a command that writes
+    /// (`portable::make_data_root`).
+    pub portable: Option<PathBuf>,
+    /// A portable copy's drive letter: the window keeps the queue's paths on it as `?:\rest`, read
+    /// back on the drive of today. None for an installed copy.
+    pub drive: Option<char>,
     /// What is at a checked path (`cli_guard::probe`), asked only of a path the path rule took.
     pub probe: Box<dyn Fn(&Checked) -> Probe + Send + Sync>,
     /// A path as itself, never followed (`look`).
@@ -499,9 +508,13 @@ pub struct Services {
 
 impl Services {
     /// The real services: this PC's files, these folders.
-    pub fn system(paths: crate::host::Paths) -> Services {
+    pub fn system(home: Home) -> Services {
+        let Home { paths, also, portable, drive } = home;
         let elevated = guard::elevation();
         Services {
+            also,
+            portable,
+            drive,
             probe: Box::new(guard::probe),
             look: Box::new(look),
             list: Box::new(list_dir),
@@ -539,24 +552,51 @@ impl Services {
         s
     }
 
+    /// The folders no output and no copy goes into: VibeCopy's own and the other place's on this
+    /// PC (`also`).
     fn own(&self) -> Vec<PathBuf> {
-        vec![self.paths.config.clone(), self.paths.local_data.clone()]
+        let mut v = vec![self.paths.config.clone(), self.paths.local_data.clone()];
+        v.extend(self.also.iter().cloned());
+        v
     }
+}
+
+/// The folders `folders` found: the own ones, the other place's on this PC, and a portable copy's
+/// exe folder and drive letter.
+pub struct Home {
+    pub paths: crate::host::Paths,
+    pub also: Vec<PathBuf>,
+    pub portable: Option<PathBuf>,
+    pub drive: Option<char>,
 }
 
 /// The app's own folders, as the window has them (`host::paths_unverified`: named without Windows
 /// checking them, so a profile redirected to a share is never contacted to find them; their text
 /// is judged where they are used, `guard::protected_on_pc`, `guard::on_this_pc`), or a dev home's in a dev-hooks
-/// build with VIBECOPY_DEV_HOME set, as the window's `main` takes it.
-pub fn folders() -> crate::host::Paths {
+/// build with VIBECOPY_DEV_HOME set, as the window's `main` takes it. A portable copy (a file named
+/// `portable` beside the exe, or a removable disk: decided as the window decides it, but without
+/// its probe file, so nothing is written to decide) has its folders beside the exe; the other
+/// place's, those on this PC only (never one on a server, which is not opened), are carried along,
+/// never written into.
+pub fn folders() -> Home {
+    let on_pc = crate::host::paths_unverified();
+    let exe = crate::portable::final_path(&std::env::current_exe().unwrap_or_default());
+    let local = |v: Vec<PathBuf>| v.into_iter().filter(|p| guard::on_this_pc(p)).collect::<Vec<_>>();
     #[allow(unused_mut)]
-    let mut p = crate::host::paths_unverified();
-    // Live checks only: a dev home stands in for the profile's folders. Never in a shipped build.
+    let mut home = match crate::portable::portable_dir(&exe) {
+        Some(dir) => Home { paths: crate::portable::paths(&dir), also: local(vec![on_pc.config, on_pc.local_data]), drive: crate::portable::drive_of(&exe), portable: Some(dir) },
+        None => {
+            let also = exe.parent().map(crate::portable::paths).map(|p| local(vec![p.config, p.local_data])).unwrap_or_default();
+            Home { paths: on_pc, also, drive: None, portable: None }
+        }
+    };
+    // Live checks only: a dev home stands in for the profile's folders, and wins over portable
+    // mode. Never in a shipped build.
     #[cfg(feature = "dev-hooks")]
-    if let Some(home) = std::env::var_os("VIBECOPY_DEV_HOME").map(PathBuf::from) {
-        p = crate::host::Paths { config: home.join("config"), local_data: home.join("local") };
+    if let Some(dev) = std::env::var_os("VIBECOPY_DEV_HOME").map(PathBuf::from) {
+        home = Home { paths: crate::host::Paths { config: dev.join("config"), local_data: dev.join("local") }, also: Vec::new(), drive: None, portable: None };
     }
-    p
+    home
 }
 
 /// The servers a share path may name: none remembered (VibeCopy keeps no saved places the
@@ -841,7 +881,7 @@ pub(crate) fn refused(label: &str, given: &Path, r: Refused) -> Failure {
 pub fn run(args: &[OsString], services: impl FnOnce() -> Services) -> i32 {
     // The hooks write into the runs folder (a background copy's refusal, its panic): only one on
     // this PC is handed to them.
-    let local = folders().local_data;
+    let local = folders().paths.local_data;
     if guard::on_this_pc(&local) {
         let _ = LOCAL_DATA.set(local);
     }
@@ -1086,6 +1126,13 @@ fn body(l: Line, call: &Call, svc: &Services) -> core::Outcome<J> {
     // profile's.
     if svc.writes_refused && !matches!(l, Line::Core) {
         return core::Outcome::fail(Failure::refused("This is a test build started without its dev home, so it does nothing but help and version.", "dev_home"));
+    }
+    // A portable copy whose window never saved: its VibeCopy-data made right before a command
+    // that writes (a plan file, a copy's record, a background run), never for one that reads.
+    if let Some(dir) = &svc.portable
+        && matches!(l, Line::Plan(_) | Line::Apply { .. } | Line::Resume { .. } | Line::Discard(_) | Line::Undo(..))
+    {
+        let _ = crate::portable::make_data_root(dir);
     }
     let by = call.parsed().started_by();
     // The elevated-shell rule: every elevated command that binds or proves with the
@@ -3566,7 +3613,7 @@ fn queue(limit: usize, svc: &Services) -> core::Outcome<J> {
     if bytes.len() as u64 > QUEUE_CAP {
         return fail(Failure::refused("The queue file is larger than VibeCopy reads for it, so it was not read.", "too_big"));
     }
-    let saved = match crate::job::read_only(&bytes) {
+    let saved = match crate::job::read_only(&bytes, svc.drive) {
         Ok(s) => s,
         Err(why) => return fail(Failure::new("io", "The queue file is damaged, so its jobs are not known.").with_state("damaged").with_detail(why)),
     };

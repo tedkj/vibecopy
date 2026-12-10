@@ -342,6 +342,39 @@ pub struct Saved {
     pub dropped: usize,
 }
 
+/// Every full path a job names (its sources, its destination, and each item's source, part and
+/// "Keep both" name) through `f`; one `f` answers None for stays as it is.
+fn map_paths(j: &mut Job, f: &dyn Fn(&Path) -> Option<PathBuf>) {
+    let at = |p: &mut PathBuf| {
+        if let Some(n) = f(p) {
+            *p = n;
+        }
+    };
+    j.sources.iter_mut().for_each(at);
+    at(&mut j.dest);
+    for it in &mut j.items {
+        for p in [&mut it.src, &mut it.tmp, &mut it.renamed].into_iter().flatten() {
+            at(p);
+        }
+    }
+}
+
+/// The job as a portable copy keeps it in queue.json: every path on its own drive (`drive`) as
+/// `?:\rest` (`portable::keep_root`), so the queue still names its places when the stick gets
+/// another letter. An installed copy (None) keeps every path as it is.
+pub fn kept(mut j: Job, drive: Option<char>) -> Job {
+    if drive.is_some() {
+        map_paths(&mut j, &|p| p.to_str().map(|s| PathBuf::from(crate::portable::keep_root(s, drive))));
+    }
+    j
+}
+
+/// A job as read back: a `?:\rest` path on the portable copy's drive of today. With no drive (an
+/// installed copy) such a path stays as it is, is not a full path, and is left out as unsound.
+fn resolved(j: &mut Job, drive: Option<char>) {
+    map_paths(j, &|p| p.to_str().filter(|s| s.starts_with(crate::portable::SAME_DRIVE)).and_then(|s| crate::portable::resolve_root(s, drive)));
+}
+
 /// A job read back from queue.json may be acted on only as far as it names places the app
 /// made (a same-user tamper, or damage). Its destination and sources are full
 /// paths. Each item's `rel` is plain names (`paths::plain_rel`); its part (`tmp`) and "Keep
@@ -391,8 +424,11 @@ fn keep_sound(j: &mut Job) -> usize {
 /// window would not take back (`sound_job`, `keep_sound`) left out and counted in `dropped`. Unlike
 /// `load`, nothing is renamed aside, no state is changed (a job saved as running stays so) and no
 /// id is handed out: the file is the window's, and this never writes it. Err: it does not parse.
-pub fn read_only(bytes: &[u8]) -> Result<Saved, String> {
+pub fn read_only(bytes: &[u8], drive: Option<char>) -> Result<Saved, String> {
     let mut s: Saved = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    for j in &mut s.jobs {
+        resolved(j, drive);
+    }
     let mut dropped = 0;
     s.jobs.retain(|j| {
         let ok = sound_job(j);
@@ -421,7 +457,9 @@ pub enum Loaded {
     Unreadable(String),
 }
 
-pub fn load(path: &Path) -> Loaded {
+/// The queue file at `path`, its `?:\rest` paths on `drive` (a portable copy's drive of today;
+/// None for an installed copy).
+pub fn load(path: &Path, drive: Option<char>) -> Loaded {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Nothing,
@@ -429,6 +467,9 @@ pub fn load(path: &Path) -> Loaded {
     };
     match serde_json::from_slice::<Saved>(&bytes) {
         Ok(mut s) => {
+            for j in &mut s.jobs {
+                resolved(j, drive);
+            }
             // Only what names places the app made is used.
             let mut dropped = 0;
             s.jobs.retain(|j| {

@@ -21,6 +21,7 @@ pub mod instance;
 pub mod job;
 pub mod move_;
 pub mod paths;
+pub mod portable;
 pub mod prefs;
 pub mod queue;
 pub mod run;

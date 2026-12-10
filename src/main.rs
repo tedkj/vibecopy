@@ -93,22 +93,36 @@ fn main() -> Result<(), slint::PlatformError> {
     if !vibecopy::cli::known_options(&raw) {
         std::process::exit(2);
     }
+    // Portable or installed, decided once, before any prefs are read, from the exe's final path
+    // (a junction or a subst drive resolved): a file named `portable` beside it, or a removable
+    // disk (portable.rs). Portable: the settings and the queue beside the exe; a folder that
+    // cannot be written keeps the settings in memory and no queue, never in the profile.
+    let exe = std::env::current_exe().map(|e| vibecopy::portable::final_path(&e)).unwrap_or_default();
     #[allow(unused_mut)]
-    let mut paths = vibecopy::host::paths();
+    let mut mode = vibecopy::portable::detect(&exe);
     #[allow(unused_mut)]
-    let mut name = instance::NAME.to_string();
+    let mut paths = match mode.dir() {
+        Some(dir) => vibecopy::portable::paths(dir),
+        None => vibecopy::host::paths(),
+    };
+    #[allow(unused_mut)]
+    let mut dev = false;
     // Live checks and measurements only: the app's folders (and its single-instance name) in a
     // place of the developer's choosing, so nothing touches the real profile or a real
-    // VibeCopy. Never in a shipped build.
+    // VibeCopy. Never in a shipped build. It wins over portable mode.
     #[cfg(feature = "dev-hooks")]
     if let Some(home) = std::env::var_os("VIBECOPY_DEV_HOME").map(PathBuf::from) {
         paths = vibecopy::host::Paths { config: home.join("config"), local_data: home.join("local") };
-        name = format!("{name}.dev");
+        dev = true;
+        mode = vibecopy::portable::Mode::Installed;
     }
     // The probe hands back the value it was asked about, and `main` goes on with that one only: the
     // old binding is gone (`dev_probe`).
     #[cfg(feature = "dev-hooks")]
     let paths = dev_probe(paths);
+    // One window per data folder: a portable copy's name is its own (`instance::name_for`), so it
+    // runs beside an installed one, each with its own queue.
+    let name = if dev { format!("{}.dev", instance::NAME) } else { instance::name_for(&mode, &paths.local_data) };
     let inbox = paths.local_data.join("inbox");
     let cwd = std::env::current_dir().unwrap_or_default();
     let args: Vec<OsString> = vibecopy::cli::resolve(&raw, &cwd);
@@ -118,7 +132,8 @@ fn main() -> Result<(), slint::PlatformError> {
         Start::First(i) => i,
     };
 
-    let prefs = vibecopy::prefs::Store::new(paths.config.join("prefs.json"));
+    let file = paths.config.join("prefs.json");
+    let prefs = if matches!(mode, vibecopy::portable::Mode::ReadOnly { .. }) { vibecopy::prefs::Store::memory_only(file) } else { vibecopy::prefs::Store::new(file) };
     let ui = vibecopy::window(prefs.clone())?;
     // The one place that names the real release-list fetcher (tests/pe.rs checks it): every test
     // hands the controller a fake, so no test goes online. This exe's unit-test build has no
@@ -139,6 +154,8 @@ fn main() -> Result<(), slint::PlatformError> {
             Rc::new(move || t0.elapsed().as_secs_f64())
         },
         about: vibecopy::controller::About::system(fetch),
+        drive: if mode.portable() { vibecopy::portable::drive_of(&exe) } else { None },
+        mode,
     };
     let app = App::new(ui.clone_strong(), env, prefs.clone());
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));

@@ -82,12 +82,22 @@ pub(crate) fn rows_of(rows: &Rows) -> Vec<CheckRow> {
 }
 
 impl App {
-    /// About's version line (VibeCopy is always installed: it has no portable mode) and the
-    /// check's rows.
+    /// About's version line (installed for you, or portable), the check's rows, and a portable
+    /// copy's chip and its tip (where the settings and the queue are, and what stays on the PC
+    /// anyway).
     pub(crate) fn show_about(&self, ui: &AppWindow) {
         ui.set_check_rows(ModelRc::from(self.check_rows.clone()));
         let bits = if cfg!(target_pointer_width = "64") { "64-bit" } else { "32-bit" };
-        ui.set_about_line(format!("version {} · {bits} · installed for you", crate::VERSION).into());
+        let how = if self.env.mode.portable() { "portable" } else { "installed for you" };
+        ui.set_about_line(format!("version {} · {bits} · {how}", crate::VERSION).into());
+        ui.set_portable(self.env.mode.portable());
+        let data = |d: &std::path::Path| crate::paths::clean(&d.join(crate::portable::DATA).to_string_lossy());
+        let trace = super::PORTABLE_TRACE;
+        match &self.env.mode {
+            crate::portable::Mode::Installed => {}
+            crate::portable::Mode::Portable { dir } => ui.set_portable_tip(format!("Settings and the queue are kept in {}. {trace}", data(dir)).into()),
+            crate::portable::Mode::ReadOnly { dir } => ui.set_portable_tip(format!("{} cannot be written: settings are kept until VibeCopy closes, and the queue is not kept. {trace}", data(dir)).into()),
+        }
     }
 
     /// "Check this install": one at a time, on a worker (it reads the files and may go online);
@@ -104,8 +114,10 @@ impl App {
         self.ui.set_checking(true);
         let about = &self.env.about;
         let (inspect, fetch, release) = (about.inspect.clone(), about.fetch.clone(), about.release.clone());
+        let installed = !self.env.mode.portable();
         std::thread::spawn(move || {
-            let local = inspect(&true);
+            // An installed copy has its uninstaller checked too; a portable one its exe alone.
+            let local = inspect(&installed);
             // The exe updated or replaced under this one while it ran: nothing to compare.
             let rows = if local.replaced {
                 crate::check::replaced_rows(&release, &local)
