@@ -124,16 +124,18 @@ fn main() -> Result<(), slint::PlatformError> {
     // runs beside an installed one, each with its own queue.
     let name = if dev { format!("{}.dev", instance::NAME) } else { instance::name_for(&mode, &paths.local_data) };
     let inbox = paths.local_data.join("inbox");
+    // A read-only copy writes nothing into its data folder, its inbox included.
+    let read_only = matches!(mode, vibecopy::portable::Mode::ReadOnly { .. });
     let cwd = std::env::current_dir().unwrap_or_default();
     let args: Vec<OsString> = vibecopy::cli::resolve(&raw, &cwd);
-    let mut inst = match instance::claim(&name, &inbox, &args) {
+    let mut inst = match instance::claim(read_only, &name, &inbox, &args) {
         // At once, with the code the window reads if it looks after this exit.
         Start::Second(code) => std::process::exit(code),
         Start::First(i) => i,
     };
 
     let file = paths.config.join("prefs.json");
-    let prefs = if matches!(mode, vibecopy::portable::Mode::ReadOnly { .. }) { vibecopy::prefs::Store::memory_only(file) } else { vibecopy::prefs::Store::new(file) };
+    let prefs = if read_only { vibecopy::prefs::Store::memory_only(file) } else { vibecopy::prefs::Store::new(file) };
     let ui = vibecopy::window(prefs.clone())?;
     // The one place that names the real release-list fetcher (tests/pe.rs checks it): every test
     // hands the controller a fake, so no test goes online. This exe's unit-test build has no
@@ -162,7 +164,7 @@ fn main() -> Result<(), slint::PlatformError> {
     app.boot();
     app.open_args(&args);
     // A second start that raced this one's start-up left its files already.
-    app.inbox(&instance::pending(&inbox));
+    app.inbox(&instance::pending_for(read_only, &inbox));
 
     // A second start (Send To, --to, a double click): its files, and this window to the front.
     // Taken only by a window that is not quitting: otherwise, or once the event loop has

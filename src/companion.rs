@@ -1128,11 +1128,15 @@ fn body(l: Line, call: &Call, svc: &Services) -> core::Outcome<J> {
         return core::Outcome::fail(Failure::refused("This is a test build started without its dev home, so it does nothing but help and version.", "dev_home"));
     }
     // A portable copy whose window never saved: its VibeCopy-data made right before a command
-    // that writes (a plan file, a copy's record, a background run), never for one that reads.
+    // that writes (a plan file, a copy's record, a background run), never for one that reads. A
+    // link at that name is refused here: the shared folder checks would go through it.
     if let Some(dir) = &svc.portable
         && matches!(l, Line::Plan(_) | Line::Apply { .. } | Line::Resume { .. } | Line::Discard(_) | Line::Undo(..))
     {
         let _ = crate::portable::make_data_root(dir);
+        if crate::portable::data_root_is_link(dir) {
+            return core::Outcome::fail(Failure::refused("VibeCopy-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was done.", "link").with_path(&dir.join(crate::portable::DATA)));
+        }
     }
     let by = call.parsed().started_by();
     // The elevated-shell rule: every elevated command that binds or proves with the

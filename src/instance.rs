@@ -302,9 +302,21 @@ impl Instance {
     }
 }
 
-/// Claim the session, or hand `args` (already absolute) to the instance that has it.
-pub fn claim(base: &str, inbox: &Path, args: &[OsString]) -> Start {
+/// Claim the session, or hand `args` (already absolute) to the instance that has it. A read-only
+/// portable copy (`read_only`: a write-protected stick, or a link at its data folder that leads
+/// elsewhere) does neither: handing files on writes into its inbox, so every start of such a copy
+/// is its own window (it keeps no queue either), listening to no other start.
+pub fn claim(read_only: bool, base: &str, inbox: &Path, args: &[OsString]) -> Start {
+    if read_only {
+        return Start::First(Instance::alone());
+    }
     claim_with(base, inbox, args, &tell)
+}
+
+/// The messages waiting in the inbox (`pending`); none for a read-only portable copy, since taking
+/// one writes into its inbox.
+pub fn pending_for(read_only: bool, inbox: &Path) -> Vec<Message> {
+    if read_only { Vec::new() } else { pending(inbox) }
 }
 
 /// `claim`, with `say` for the words a start shows when it cannot tell whether its request was
