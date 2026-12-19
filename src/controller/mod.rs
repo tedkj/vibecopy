@@ -683,7 +683,8 @@ impl App {
         }
     }
 
-    /// A job into the queue (its items when the dialog already walked them).
+    /// A job into the queue (its items when the dialog already walked them: shown while it waits,
+    /// and counted again when it starts, `Job::preview`).
     pub(crate) fn add_job(&self, sources: Vec<PathBuf>, dest: PathBuf, mode: Mode, verify: bool, policy: Policy, walked: Option<Vec<job::Item>>) -> u64 {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
@@ -692,6 +693,7 @@ impl App {
         if let Some(items) = walked {
             j.items = items;
             j.scanned = true;
+            j.preview = true;
         }
         self.entries.borrow_mut().push(Entry { id, drive: paths::drive_key(&dest), shared: Arc::new(Mutex::new(j)), ctl: None, cancel_asked: false, meter: Meter::default(), restored: false, renaming: false });
         self.remember_dest(&dest);

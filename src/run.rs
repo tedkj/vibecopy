@@ -197,7 +197,8 @@ thread_local! {
 fn run_job(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note) + Sync)) -> End {
     let (id, sources, dest, mode, verify, scanned, restored) = {
         let j = job.lock().unwrap();
-        (j.id, j.sources.clone(), j.dest.clone(), j.mode, j.verify, j.scanned, j.restored)
+        // A count from the New job dialog (`Job::preview`) is walked again, as a job with none.
+        (j.id, j.sources.clone(), j.dest.clone(), j.mode, j.verify, j.scanned && !j.preview, j.restored)
     };
     // Never into itself: a folder copied into its own subfolder would copy its copies. It looks at
     // every source (on a share that takes seconds): the window shows Counting meanwhile.
@@ -222,7 +223,10 @@ fn run_job(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note
         let mut j = job.lock().unwrap();
         j.items = items;
         j.scanned = true;
+        j.preview = false;
         j.rev += 1;
+        // The dialog's list may have been another: an index into it names nothing now.
+        j.layout += 1;
         drop(j);
         note(Note::Walked);
     }

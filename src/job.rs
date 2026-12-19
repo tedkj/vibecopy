@@ -214,6 +214,11 @@ pub struct Job {
     pub scanned: bool,
     #[serde(default)]
     pub items: Vec<Item>,
+    /// `items` is the New job dialog's count, taken before the job's turn came: shown until
+    /// then, and the sources are walked again when the job first starts, so what was added to
+    /// them or went since (the job may have waited hours behind another) is what gets copied.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
     #[serde(skip)]
     pub live: Live,
     /// Bumped on every change of an item (the window redraws a file list only when it moved).
@@ -232,7 +237,7 @@ pub struct Job {
 
 impl Job {
     pub fn new(id: u64, sources: Vec<PathBuf>, dest: PathBuf, mode: Mode, verify: bool, policy: Policy) -> Job {
-        Job { id, sources, dest, mode, verify, policy, state: State::Queued, message: String::new(), scanned: false, items: Vec::new(), live: Live::default(), rev: 0, restored: false, layout: 0 }
+        Job { id, sources, dest, mode, verify, policy, state: State::Queued, message: String::new(), scanned: false, items: Vec::new(), preview: false, live: Live::default(), rev: 0, restored: false, layout: 0 }
     }
 
     pub fn tally(&self) -> Tally {
