@@ -214,9 +214,10 @@ pub struct Job {
     pub scanned: bool,
     #[serde(default)]
     pub items: Vec<Item>,
-    /// `items` is the New job dialog's count, taken before the job's turn came: shown until
+    /// `items` is the New job dialog's count, and the job had to wait for its turn: shown until
     /// then, and the sources are walked again when the job first starts, so what was added to
-    /// them or went since (the job may have waited hours behind another) is what gets copied.
+    /// them or went since (the job may have waited hours behind another) is what gets copied. A
+    /// job that starts the moment Start is pressed keeps the count the dialog just showed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub preview: bool,
     #[serde(skip)]

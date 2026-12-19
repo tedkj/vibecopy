@@ -702,13 +702,14 @@ impl App {
         }
     }
 
-    /// A job into the queue (its items when the dialog already walked them: shown while it waits,
-    /// and counted again when it starts, `Job::preview`).
+    /// A job into the queue (its items when the dialog already walked them: shown while it waits
+    /// for its turn, and counted again when that comes, `Job::preview`).
     pub(crate) fn add_job(&self, sources: Vec<PathBuf>, dest: PathBuf, mode: Mode, verify: bool, policy: Policy, walked: Option<Vec<job::Item>>) -> u64 {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
         let sources: Vec<PathBuf> = sources.iter().map(|s| paths::short(s)).collect();
         let mut j = Job::new(id, sources, dest.clone(), mode, verify, policy);
+        let preview = walked.is_some();
         if let Some(items) = walked {
             j.items = items;
             j.scanned = true;
@@ -717,6 +718,14 @@ impl App {
         self.entries.borrow_mut().push(Entry { id, drive: paths::drive_key(&dest), shared: Arc::new(Mutex::new(j)), ctl: None, cancel_asked: false, meter: Meter::default(), restored: false, renaming: false });
         self.remember_dest(&dest);
         self.save_now();
+        // Its turn is now: the dialog's count is the one the user just saw, so it is not taken
+        // again. Only a job that waits for its turn is counted again when it comes.
+        if preview
+            && self.startable().contains(&id)
+            && let Some(sh) = self.shared(id)
+        {
+            sh.lock().unwrap().preview = false;
+        }
         self.schedule();
         self.refresh();
         id
@@ -789,13 +798,18 @@ impl App {
 
     /// Start whatever may start now.
     pub(crate) fn schedule(&self) {
-        if self.quitting.get() {
-            return;
-        }
-        let slots: Vec<Slot> = self.entries.borrow().iter().filter(|e| !e.renaming).map(|e| Slot { id: e.id, drive: e.drive.clone(), state: e.state() }).collect();
-        for id in queue::startable(&slots) {
+        for id in self.startable() {
             self.start_worker(id);
         }
+    }
+
+    /// The jobs `schedule` starts now (none while quitting).
+    fn startable(&self) -> Vec<u64> {
+        if self.quitting.get() {
+            return Vec::new();
+        }
+        let slots: Vec<Slot> = self.entries.borrow().iter().filter(|e| !e.renaming).map(|e| Slot { id: e.id, drive: e.drive.clone(), state: e.state() }).collect();
+        queue::startable(&slots)
     }
 
     fn start_worker(&self, id: u64) {
