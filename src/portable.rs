@@ -2,7 +2,11 @@
 //! read: VibeCopy is portable when a file named `portable` (exactly, any case, no extension; a
 //! folder does not count) sits next to the exe, or the exe's volume is removable (`GetDriveTypeW`
 //! DRIVE_REMOVABLE, or its disk reports a USB, SD or MMC bus through `IOCTL_STORAGE_QUERY_PROPERTY`
-//! on the volume opened with no access rights). Then its settings live in
+//! on the volume opened with no access rights). The PC's own disk is never a stick: an exe on the
+//! volume that holds the Windows folder or the user's Local AppData folder is not on a removable
+//! disk, whatever that disk says of itself (a laptop's built-in eMMC storage reports an SD or MMC
+//! bus; Windows can be started from a USB disk), so an installed copy there stays installed. Only
+//! the marker makes such a copy portable. Then its settings live in
 //! `<exe folder>\VibeCopy-data\config\`, and its queue, its inbox, its locks and the command
 //! line's plans, copies and runs in `VibeCopy-data\local\`, created on the first write, and
 //! nothing goes to the PC's profile or registry (an elevated command line's record of what it may
@@ -62,33 +66,64 @@ pub fn removable_bus(bus: i32) -> bool {
     bus == BusTypeUsb || bus == BusTypeSd || bus == BusTypeMmc
 }
 
-/// The exe's volume is removable: by drive type, or by its disk's bus (a USB SSD says it is a
-/// fixed disk).
-pub fn on_removable(exe: &Path) -> bool {
+/// The root of the volume `path` is on (`C:\`, or a folder a volume is mounted at), NUL-terminated,
+/// and that volume's own name (`\\?\Volume{…}\`, the same whatever letter or folder it is reached
+/// by; None: it has none that can be read, as on a share). None: the path's volume cannot be told.
+fn volume_of(path: &Path) -> Option<(Vec<u16>, Option<Vec<u16>>)> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::*;
-    use windows_sys::Win32::System::IO::DeviceIoControl;
-    use windows_sys::Win32::System::Ioctl::{IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY, StorageDeviceProperty};
-    let mut p: Vec<u16> = exe.as_os_str().encode_wide().collect();
+    use windows_sys::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
+    let mut p: Vec<u16> = path.as_os_str().encode_wide().collect();
     p.push(0);
     let mut root = vec![0u16; 1024];
     // SAFETY: NUL-terminated in, a buffer and its length out.
     if unsafe { GetVolumePathNameW(p.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
-        return false;
-    }
-    // SAFETY: the root just read.
-    if unsafe { GetDriveTypeW(root.as_ptr()) } == 2 {
-        return true; // DRIVE_REMOVABLE
+        return None;
     }
     let mut name = vec![0u16; 64];
     // SAFETY: the root (NUL-terminated), a buffer of 50+ units.
-    if unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32) } == 0 {
+    let named = unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32) } != 0;
+    let n = name.iter().position(|&c| c == 0).unwrap_or(0);
+    Some((root, (named && n > 0).then(|| name[..n].to_vec())))
+}
+
+/// The names of the volumes that are the PC's own disk: the one with the Windows folder and the
+/// one with the user's Local AppData folder (None each: it cannot be read).
+fn pc_volumes() -> [Option<Vec<u16>>; 2] {
+    let name = |dir: Option<PathBuf>| dir.and_then(|d| volume_of(&d)).and_then(|(_, name)| name);
+    [name(crate::host::windows_dir(false)), name(crate::host::known_folder_unverified(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData))]
+}
+
+/// The exe's volume (`exe`, its name) is one of the PC's own (`pc`, their names): the same name,
+/// any case. A name that cannot be read (None) matches nothing.
+pub fn on_pc_disk(exe: Option<&[u16]>, pc: &[Option<Vec<u16>>]) -> bool {
+    let lower = |v: &[u16]| String::from_utf16_lossy(v).to_lowercase();
+    exe.is_some_and(|e| pc.iter().flatten().any(|p| lower(p) == lower(e)))
+}
+
+/// The exe's volume is removable: by drive type, or by its disk's bus (a USB SSD says it is a
+/// fixed disk). Never the PC's own disk (`on_pc_disk`), asked first: its drive type and bus do
+/// not count.
+pub fn on_removable(exe: &Path) -> bool {
+    let Some((root, name)) = volume_of(exe) else { return false };
+    removable(&root, name.as_deref(), &pc_volumes())
+}
+
+/// `on_removable` for a volume by its root and name, the PC's own volumes being `pc`.
+fn removable(root: &[u16], name: Option<&[u16]>, pc: &[Option<Vec<u16>>]) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY, StorageDeviceProperty};
+    if on_pc_disk(name, pc) {
         return false;
     }
+    // SAFETY: the volume's root, NUL-terminated.
+    if unsafe { GetDriveTypeW(root.as_ptr()) } == 2 {
+        return true; // DRIVE_REMOVABLE
+    }
+    let Some(name) = name else { return false };
     // `\\?\Volume{…}\` without its last backslash opens the volume itself.
-    let n = name.iter().position(|&c| c == 0).unwrap_or(0);
-    let mut dev = name[..n.saturating_sub(1)].to_vec();
+    let mut dev = name[..name.len().saturating_sub(1)].to_vec();
     dev.push(0);
     // SAFETY: no access rights asked: a query of the device only; closed below.
     let h = unsafe { CreateFileW(dev.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
@@ -161,7 +196,8 @@ pub fn strip_verbatim(units: &[u16]) -> PathBuf {
 }
 
 /// Whether the exe at `exe` (its final path) is a portable copy: the marker beside it or a
-/// removable disk. Writes nothing (the command line's test, and the window's first step).
+/// removable disk that is not the PC's own (`on_removable`). The one answer for the window
+/// (`detect`) and the command line. Writes nothing (the command line's test, and the window's first step).
 pub fn portable_dir(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
     (has_marker(dir) || on_removable(exe)).then(|| dir.to_path_buf())
