@@ -3289,6 +3289,10 @@ fn result_doc(h: &Head, plan: &PlanFile, laid: &[Laid], st: &[RowState], limit: 
         Some(Failure::new("partial", "The run stopped before its rows were done; what was done is in result, and resume carries on with the rest.").with_state(if hl == Halt::Time { "time_limit" } else { "stopped" }))
     } else if c.not_done > 0 {
         Some(Failure::new("partial", "Some rows were not done (result.items says which and why); the rest was done.").with_state("rows_not_done"))
+    } else if h.mode == "move" && c.source_kept > 0 {
+        // A move whose copies are all in place but whose originals are not all gone is not the
+        // move that was asked for: said as the window says it (failed there), never exit 0.
+        Some(Failure::new("partial", "Every copy is in place, but some originals were kept, so the move is not complete (result.items says which and why, in each row's note). Nothing was lost.").with_state("originals_kept"))
     } else {
         None
     };

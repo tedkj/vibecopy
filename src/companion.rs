@@ -150,7 +150,7 @@ const ROW_VALUES: &[(&str, &[&str])] = &[
 /// The run states `history` and the results show.
 const RUN_STATES_SHOWN: &[&str] = &["running", "paused", "partial", "done", "discarded", "undone", "partly_undone", "interrupted"];
 
-const RUN_RESULT: &str = "summary, run (the run's id: for resume, discard, undo and history), plan, state (done: every row done or skipped; partial: rows not done, nothing left; paused: rows left, resume carries on), mode, verify, dest, dest_made (missing destination folders this run made), counts { rows, done, copied, replaced, made, merged, renamed (rows put in place by a rename on one drive: a file, or a folder with everything in it), moved (originals gone: deleted after their copy, or renamed), source_kept (moves whose copy is in place and whose original was kept: it changed, or could not be deleted), skipped, not_done, changed (not done because the source or the target is not what the plan saw), left (still to do) }, bytes { written, to_write }, temps_removed and temps_left (temporary files of a killed attempt removed before the rows, and left because they could not be proved this run's own), items [ { path, action, kind, result, reason, note, to, source_deleted, lossy } ] (rows not done first, then rows left, then rows done), items_total, more, undo (the run id when undo can take it back, else null), undo_why (move_run, overwrite_rule or null). error.code partial (exit 1, result kept) when rows were not done (state rows_not_done) or the run stopped before its rows were done (time_limit, stopped).";
+const RUN_RESULT: &str = "summary, run (the run's id: for resume, discard, undo and history), plan, state (done: every row done or skipped; partial: rows not done, nothing left; paused: rows left, resume carries on), mode, verify, dest, dest_made (missing destination folders this run made), counts { rows, done, copied, replaced, made, merged, renamed (rows put in place by a rename on one drive: a file, or a folder with everything in it), moved (originals gone: deleted after their copy, or renamed), source_kept (moves whose copy is in place and whose original was kept: it changed, or could not be deleted), skipped, not_done, changed (not done because the source or the target is not what the plan saw), left (still to do) }, bytes { written, to_write }, temps_removed and temps_left (temporary files of a killed attempt removed before the rows, and left because they could not be proved this run's own), items [ { path, action, kind, result, reason, note, to, source_deleted, lossy } ] (rows not done first, then rows left, then rows done), items_total, more, undo (the run id when undo can take it back, else null), undo_why (move_run, overwrite_rule or null). error.code partial (exit 1, result kept) when rows were not done (state rows_not_done), when a move kept originals whose copies are in place (originals_kept; counts.source_kept says how many) or the run stopped before its rows were done (time_limit, stopped).";
 
 const APPLY: core::Cmd = core::Cmd {
     name: "apply",
@@ -315,6 +315,7 @@ const STATES: &[&str] = &[
     "running",
     "stopped",
     "rows_not_done",
+    "originals_kept",
     "discarded",
     "undone",
     "partial",
@@ -1703,7 +1704,7 @@ fn detached(l: &Line, call: &Call, svc: &Services) -> core::Outcome<J> {
         (None, None) if command == "plan" => runs::RunState::Done,
         (Some(e), Some(_)) if e.state == Some("time_limit") => runs::RunState::Stopped,
         (None, Some(_)) => runs::RunState::Done,
-        (Some(e), Some(_)) if e.state == Some("rows_not_done") => runs::RunState::Done,
+        (Some(e), Some(_)) if matches!(e.state, Some("rows_not_done" | "originals_kept")) => runs::RunState::Done,
         _ => runs::RunState::Failed,
     };
     {
