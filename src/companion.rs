@@ -241,7 +241,7 @@ const QUEUE: core::Cmd = core::Cmd {
     purpose: "The unfinished jobs VibeCopy's window keeps in its queue file, read only: what each copies or moves, where, and how far it got. Finished jobs and the live speed exist only in the window.",
     options: &[core::limit(1, 1000, 50, "How many jobs are listed.")],
     examples: &["queue", "queue --limit 5"],
-    result: "summary, file (the queue file), found (false: there is no queue file, so nothing is unfinished), saved_at (when the window last wrote it), dropped (items the window would not take back: damaged, or naming places outside their destination), jobs [ { id, state, mode, verify, if_exists, dest, sources [ path ], sources_total, files, folders, bytes, done, skipped, failed, conflicts, left, lossy } ], jobs_total, more.",
+    result: "summary, file (the queue file), found (false: there is no queue file, so nothing is unfinished), saved_at (when the window last wrote it), dropped (items the window would not take back: damaged, or naming places outside their destination), jobs [ { id, state, mode, verify, if_exists, dest, sources [ path ], sources_total, counted (false: the window has not counted this job's files yet, as for a job that waits behind another to the same drive; files, folders, bytes and left are then null, not 0), files, folders, bytes, done, skipped, failed (files), failed_folders (folders that could not be read or made; the window's \"failed\" number is both together), conflicts, left, lossy } ], jobs_total, more. The summary's files still to do count the counted jobs only.",
     notes: &["The file is opened shared and read whole (up to 64 MiB); nothing in it is repaired, renamed or rewritten, and the window's queue lock is not taken. A job saved as running was running when the window last saved (or the window stopped without saving). The window's jobs and the command line's runs are two separate queues: neither sees, pauses or resumes the other's."],
     values: &[("state", &["queued", "running", "paused", "stopped", "waiting", "done", "cancelled"]), ("mode", &["copy", "move"]), ("if_exists", IF_EXISTS)],
     ..core::Cmd::EMPTY
@@ -3644,6 +3644,7 @@ fn queue(limit: usize, svc: &Services) -> core::Outcome<J> {
     let mut jobs = Vec::new();
     for j in saved.jobs.iter().take(limit) {
         let t = j.tally();
+        let known = |n: u64| if j.scanned { J::from(n) } else { J::Null };
         let (dest, mut lossy) = core::lossy_os(j.dest.as_os_str());
         let mut srcs = Vec::new();
         for s in j.sources.iter().take(QUEUE_SOURCES) {
@@ -3669,14 +3670,17 @@ fn queue(limit: usize, svc: &Services) -> core::Outcome<J> {
             ("dest", J::Str(dest)),
             ("sources", J::Arr(srcs)),
             ("sources_total", J::from(j.sources.len())),
-            ("files", J::from(t.files)),
-            ("folders", J::from(t.dirs)),
-            ("bytes", J::from(t.bytes)),
+            // A job not counted yet has no items: how much it holds is not known, never 0.
+            ("counted", J::from(j.scanned)),
+            ("files", known(t.files)),
+            ("folders", known(t.dirs)),
+            ("bytes", known(t.bytes)),
             ("done", J::from(t.done)),
             ("skipped", J::from(t.skipped)),
             ("failed", J::from(t.failed_files)),
+            ("failed_folders", J::from(t.failed - t.failed_files)),
             ("conflicts", J::from(t.conflicts)),
-            ("left", J::from(t.left())),
+            ("left", known(t.left())),
         ];
         if lossy {
             v.push(("lossy", J::from(true)));
@@ -3686,8 +3690,14 @@ fn queue(limit: usize, svc: &Services) -> core::Outcome<J> {
     let summary = match total {
         0 => "VibeCopy's window has no unfinished jobs.".to_string(),
         n => {
-            let files: u64 = saved.jobs.iter().map(|j| j.tally().left()).sum();
-            format!("VibeCopy's window keeps {} unfinished, with {} still to do.", crate::format::plural(n as u64, "job", "jobs"), crate::format::files(files))
+            let files: u64 = saved.jobs.iter().filter(|j| j.scanned).map(|j| j.tally().left()).sum();
+            let mut s = format!("VibeCopy's window keeps {} unfinished, with {} still to do.", crate::format::plural(n as u64, "job", "jobs"), crate::format::files(files));
+            match saved.jobs.iter().filter(|j| !j.scanned).count() as u64 {
+                0 => {}
+                1 => s.push_str(" 1 job is not counted yet, so its files are not in that number."),
+                k => s.push_str(&format!(" {} jobs are not counted yet, so their files are not in that number.", crate::format::count(k))),
+            }
+            s
         }
     };
     core::Outcome::ok(J::result(
