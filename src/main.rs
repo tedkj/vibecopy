@@ -157,6 +157,7 @@ fn main() -> Result<(), slint::PlatformError> {
         },
         about: vibecopy::controller::About::system(fetch),
         drive: if mode.portable() { vibecopy::portable::drive_of(&exe) } else { None },
+        elevated: instance::elevated(),
         mode,
     };
     let app = App::new(ui.clone_strong(), env, prefs.clone());

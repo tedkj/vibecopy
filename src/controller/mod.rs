@@ -63,6 +63,9 @@ pub struct Env {
     /// A portable copy's drive letter: a path on it is kept as `?:\rest` (the queue, the recent
     /// destinations). None for an installed copy, which keeps paths as they are.
     pub drive: Option<char>,
+    /// The window runs as administrator (`instance::elevated`): what another start asked for
+    /// waits for a click here (`inbox`).
+    pub elevated: bool,
 }
 
 /// What a portable copy leaves on the PC anyway, said in its chip's tip.
@@ -528,6 +531,13 @@ impl App {
 
     /// Arguments from the command line or a second start (Send To, `--to`).
     pub fn open_args(&self, args: &[OsString]) {
+        self.open(args, false);
+    }
+
+    /// `open_args`. `ask`: a `--to` request is not queued; it opens the New job dialog with its
+    /// files, its folder and its choices filled in, and runs only when Start is pressed there
+    /// (`inbox`, in a window run as administrator).
+    fn open(&self, args: &[OsString], ask: bool) {
         match crate::cli::parse(args) {
             // A refused request: its toast is its only record, kept as a "Not added" is.
             // An unknown option never gets here from this build's own starts (`main` exits 2 on
@@ -547,6 +557,15 @@ impl App {
                 // refused, never rounded to a lookalike.
                 Some(d) => match d.to_str().ok_or_else(|| paths::unreadable(&d)).and_then(paths::normalize) {
                     Err(e) => self.toast(format!("{NOT_ADDED} {e}"), ToastKind::Error),
+                    // A dialog is open already: its folder is not this request's, so the files
+                    // do not join it. Left out, and said.
+                    Ok(dest) if ask => match self.dialog_over().or_else(|| self.form.borrow().is_some().then(|| "the New job dialog".to_string())) {
+                        Some(over) => self.toast(left_out(&a.sources, "sent", &over), ToastKind::Info),
+                        None => {
+                            self.new_job_to(a.sources, a.mode, Some((dest, a.verify)));
+                            self.toast(ASKED_AS_ADMIN, ToastKind::Info);
+                        }
+                    },
                     Ok(dest) => {
                         let p = self.prefs.view();
                         self.add_job(a.sources, dest, a.mode, a.verify || p.verify, Policy::from_index(p.policy), None);
@@ -558,14 +577,16 @@ impl App {
 
     /// Second starts' messages (`instance::pending`), each taken (`instance::accept`) and then
     /// opened. A quitting window takes none: each start that sent one withdraws it and
-    /// runs on its own. False: quitting.
+    /// runs on its own. False: quitting. A window run as administrator starts nothing by a
+    /// message alone: the inbox is a folder programs without admin rights can write, so a `--to`
+    /// request is shown in the New job dialog and waits for Start.
     pub fn inbox(&self, msgs: &[crate::instance::Message]) -> bool {
         if self.quitting.get() {
             return false;
         }
         for m in msgs {
             if crate::instance::accept(m) {
-                self.open_args(&m.args);
+                self.open(&m.args, self.env.elevated);
             }
         }
         true
@@ -1462,6 +1483,10 @@ pub(crate) fn not_merged(sources: &[PathBuf], mode: Mode) -> String {
     let (asked, dialog) = if mode == Mode::Move { ("moved", "copies") } else { ("copied", "moves") };
     format!("{NOT_ADDED} {what} {was} sent to be {asked}, and the open New job dialog {dialog}. Finish or close that dialog, then send {them} again.")
 }
+
+/// What a window run as administrator says when another start's `--to` request waits in the New
+/// job dialog instead of starting.
+const ASKED_AS_ADMIN: &str = "VibeCopy runs as administrator, so a copy another start asked for does not begin by itself. Check it, then press Start.";
 
 /// How a request left out or refused begins (`not_merged`, `left_out`, `open_args`): the toast cap
 /// never drops one.

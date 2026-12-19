@@ -313,6 +313,12 @@ pub fn claim(read_only: bool, base: &str, inbox: &Path, args: &[OsString]) -> St
     claim_with(base, inbox, args, &tell)
 }
 
+/// Whether this process runs as administrator (its integrity level is above medium). A token that
+/// cannot be read counts as one: such a window then waits for a click too.
+pub fn elevated() -> bool {
+    User::current().is_none_or(|u| u.level > MEDIUM)
+}
+
 /// The messages waiting in the inbox (`pending`); none for a read-only portable copy, since taking
 /// one writes into its inbox.
 pub fn pending_for(read_only: bool, inbox: &Path) -> Vec<Message> {
@@ -564,9 +570,34 @@ impl Drop for StartProc {
     }
 }
 
+/// The integrity level of the process behind `h` (None: its token cannot be read).
+fn level_of(h: HANDLE) -> Option<u32> {
+    let mut tok: HANDLE = std::ptr::null_mut();
+    // SAFETY: a process handle the caller holds; the token is opened for query only and closed
+    // once below.
+    if unsafe { OpenProcessToken(h, TOKEN_QUERY, &mut tok) } == 0 {
+        return None;
+    }
+    let label = token_info(tok, TokenIntegrityLevel);
+    // SAFETY: opened above.
+    unsafe { CloseHandle(tok) };
+    let label = label?;
+    // SAFETY: the buffer holds a TOKEN_MANDATORY_LABEL whose SID points into it.
+    unsafe { last_rid((*(label.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid) }
+}
+
 /// `sender`, with the start's process kept open when it runs (`StartProc`; None for any other
 /// answer, and for this process).
 fn look(name: &str, created: Option<u64>) -> (Sender, Option<StartProc>) {
+    look_from(name, created, User::current().map(|u| u.level))
+}
+
+/// `look` by a window whose own integrity level is `mine` (None: it cannot be read). A start
+/// counts as running only when its level is no lower than that: the inbox is a folder any program
+/// of this account can write (and on a FAT stick, a sandboxed one too), so a message from a
+/// program with fewer rights than the window is never acted on with the window's rights. A real
+/// second start always has the window's level, or it could not have opened its event.
+fn look_from(name: &str, created: Option<u64>, mine: Option<u32>) -> (Sender, Option<StartProc>) {
     use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE};
     let Some(pid) = name.get(32..).and_then(|s| s.strip_prefix('-')).and_then(|s| s.strip_suffix(".json")).and_then(|s| s.parse::<u32>().ok()) else {
@@ -592,6 +623,12 @@ fn look(name: &str, created: Option<u64>) -> (Sender, Option<StartProc>) {
             WAIT_TIMEOUT => by_time(created_of(h)),
             WAIT_OBJECT_0 => Sender::Ended,
             _ => Sender::Unknown,
+        };
+        // Running, but with fewer rights than this window, or either level unknown: not told.
+        let s = match (s, level_of(h), mine) {
+            (Sender::Runs, Some(theirs), Some(mine)) if theirs >= mine => Sender::Runs,
+            (Sender::Runs, ..) => Sender::Unknown,
+            (s, ..) => s,
         };
         (s, (s == Sender::Runs).then_some(held))
     }
@@ -625,8 +662,8 @@ fn waits_or_saw_the_claim(held: Option<&StartProc>) -> bool {
 /// for it, and it never ran. Any other is left for its start, which is still waiting or cannot
 /// be told from a gone one, and which claims it back itself: one whose start cannot be told
 /// running (`Sender::Unknown`), one that cannot be read just now (a scanner has it), one
-/// that does not parse, and one older than `STALE` (or that only looks it, after a clock change)
-/// are not offered. So a message is never gone from under its waiting start unless a window took
+/// that does not parse, and one older than `STALE` or stamped later than now (or that only looks
+/// it, after a clock change) are not offered. So a message is never gone from under its waiting start unless a window took
 /// it to act on it.
 pub fn pending(inbox: &Path) -> Vec<Message> {
     #[derive(serde::Deserialize)]
@@ -657,7 +694,8 @@ pub fn pending(inbox: &Path) -> Vec<Message> {
             Sender::Unknown => continue,
         }
         let stamp = name.get(..32).and_then(|s| s.parse::<u128>().ok());
-        let fresh = stamp.is_some_and(|s| now.saturating_sub(s) < STALE.as_nanos());
+        // A stamp later than now is not fresh either: it would stay "young" for as long as it likes.
+        let fresh = stamp.is_some_and(|s| s <= now && now - s < STALE.as_nanos());
         if let Some(m) = msg
             && m.args.len() <= ARGS_MAX
             && fresh

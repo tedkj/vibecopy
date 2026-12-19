@@ -200,13 +200,24 @@ fn sources_lines(sources: &[PathBuf], walked: Option<&[job::Item]>) -> (String, 
 impl App {
     /// Open the dialog for these sources.
     pub(crate) fn new_job(&self, sources: Vec<PathBuf>, mode: Mode) {
+        self.new_job_to(sources, mode, None);
+    }
+
+    /// `new_job`, with the folder a `--to` request named already in the field, exactly as given,
+    /// and Verify on when it asked for it (`to`). Nothing starts before Start is pressed.
+    pub(crate) fn new_job_to(&self, sources: Vec<PathBuf>, mode: Mode, to: Option<(PathBuf, bool)>) {
         let p = self.prefs.view();
         let g = self.ui.global::<NewJob>();
         g.set_mode(if mode == Mode::Move { 1 } else { 0 });
         g.set_verify(p.verify);
         g.set_policy(p.policy.clamp(0, 4));
         let recent = self.recent();
-        let first = recent.first().cloned().unwrap_or_default();
+        let mut first = recent.first().cloned().unwrap_or_default();
+        if let Some((dest, verify)) = &to {
+            // A full path that text can hold (`open` normalized it).
+            first = dest.to_string_lossy().into_owned();
+            g.set_verify(*verify || p.verify);
+        }
         g.set_dest(first.as_str().into());
         // Shown cleaned; a pick takes the stored text (by its index), exactly.
         super::view::sync(&self.view.recent, recent.iter().map(|r| SharedString::from(paths::clean(r))).collect());
