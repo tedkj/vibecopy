@@ -204,7 +204,8 @@ pub fn portable_dir(exe: &Path) -> Option<PathBuf> {
 }
 
 /// The mode for an exe at `exe` (its final path). The window's only: it writes a probe file.
-/// A link at `VibeCopy-data` makes the copy read-only: nothing is written through it.
+/// A link at `VibeCopy-data` or right inside it (`data_root_is_link`) makes the copy read-only:
+/// nothing is written, renamed or removed through it.
 pub fn detect(exe: &Path) -> Mode {
     let Some(dir) = portable_dir(exe) else { return Mode::Installed };
     if writable(&dir) && !data_root_is_link(&dir) { Mode::Portable { dir } } else { Mode::ReadOnly { dir } }
@@ -258,13 +259,16 @@ pub fn make_data_root(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Whether `<dir>\VibeCopy-data` is a link (a junction or a symbolic link). The shared folder
-/// checks take no link from the data folder down, but this one sits above it, where they go
-/// through a junction to a local disk (a profile moved by one works): so the window and the
+/// Whether `<dir>\VibeCopy-data`, or one of the folders the app uses right inside it (`config`,
+/// `local`, and the window's `local\inbox`), is a link (a junction or a symbolic link). The
+/// shared folder checks take no link from the data folder down, but the first sits above it,
+/// where they go through a junction to a local disk (a profile moved by one works), and the
+/// window reads and writes its settings and its inbox by plain path: so the window and the
 /// command line refuse such a link themselves, or anyone holding the stick could send their
-/// writes into another folder.
+/// reads, writes and clean-ups into another folder.
 pub fn data_root_is_link(dir: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    std::fs::symlink_metadata(dir.join(DATA)).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    let data = dir.join(DATA);
+    [data.clone(), data.join("config"), data.join("local"), data.join("local").join("inbox")].iter().any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
 }

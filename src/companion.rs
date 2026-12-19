@@ -1129,13 +1129,17 @@ fn body(l: Line, call: &Call, svc: &Services) -> core::Outcome<J> {
     }
     // A portable copy whose window never saved: its VibeCopy-data made right before a command
     // that writes (a plan file, a copy's record, a background run), never for one that reads. A
-    // link at that name is refused here: the shared folder checks would go through it.
+    // link at that name or right inside it is refused here, for every command that reads or
+    // writes those folders (all but help and version): the shared folder checks would go through
+    // the first, and a command that only reads would list or settle another folder's files.
     if let Some(dir) = &svc.portable
-        && matches!(l, Line::Plan(_) | Line::Apply { .. } | Line::Resume { .. } | Line::Discard(_) | Line::Undo(..))
+        && !matches!(l, Line::Core)
     {
-        let _ = crate::portable::make_data_root(dir);
+        if matches!(l, Line::Plan(_) | Line::Apply { .. } | Line::Resume { .. } | Line::Discard(_) | Line::Undo(..)) {
+            let _ = crate::portable::make_data_root(dir);
+        }
         if crate::portable::data_root_is_link(dir) {
-            return core::Outcome::fail(Failure::refused("VibeCopy-data beside the exe leads elsewhere through a link, which the command line never follows, so nothing was done.", "link").with_path(&dir.join(crate::portable::DATA)));
+            return core::Outcome::fail(Failure::refused("VibeCopy-data beside the exe, or a folder right inside it, leads elsewhere through a link, which the command line never follows, so nothing was done.", "link").with_path(&dir.join(crate::portable::DATA)));
         }
     }
     let by = call.parsed().started_by();
