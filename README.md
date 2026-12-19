@@ -241,8 +241,11 @@ And an `apply` of a plan, trimmed the same way:
   there only the `portable` file makes a copy portable. A path on the stick itself
   (a queued job's sources, destination and parts, a recent destination) is remembered without its
   drive letter, so the queue still finds it when the stick gets another letter. A queue paused on
-  one PC and resumed on another names that PC's folders for everything off the stick: a copy whose
-  places are not there, or are other files now, stops and says so, as after any change. A portable
+  one PC and resumed on another means that PC's drives and folders for everything off the stick,
+  by the same paths: a file that is not there fails and says so, a drive that is not there stops
+  the copy, a destination folder that is missing is made, and a file of the same name is copied or
+  moved as it is on that PC. So read the offered copy's paths before you resume it on another PC.
+  A portable
   copy runs beside an installed one, each with its own window and queue. It has no Send to entry
   (only the installer adds one). What stays on the PC: what Windows records of every program run
   (Prefetch, recent-programs lists) and the short-lived note Restart Manager leaves when VibeCopy
