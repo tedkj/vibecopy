@@ -618,8 +618,16 @@ impl Saver {
 
 /// "12 files, 3 folders from D:\Photos"; one thing by its name: "report.pdf from D:\Docs".
 pub fn title(job: &Job, t: &Tally) -> String {
-    let from = common_parent(&job.sources);
-    let what = if !job.scanned || t.top_files + t.top_dirs == 0 {
+    let what = what(job, t);
+    match common_parent(&job.sources) {
+        Some(p) => format!("{what} from {}", paths::shown(&p)),
+        None => format!("{what} from {} places", job.sources.len()),
+    }
+}
+
+/// What was picked, without where from: "report.pdf", "12 files, 3 folders" (toasts).
+pub fn what(job: &Job, t: &Tally) -> String {
+    if !job.scanned || t.top_files + t.top_dirs == 0 {
         if job.sources.len() == 1 {
             paths::shown_name(&paths::top_name(&job.sources[0]))
         } else {
@@ -633,19 +641,6 @@ pub fn title(job: &Job, t: &Tally) -> String {
             (0, d) => crate::format::folders(d),
             (f, d) => format!("{}, {}", crate::format::files(f), crate::format::folders(d)),
         }
-    };
-    match from {
-        Some(p) => format!("{what} from {}", paths::shown(&p)),
-        None => format!("{what} from {} places", job.sources.len()),
-    }
-}
-
-/// What was picked, without where from: "report.pdf", "12 files, 3 folders" (toasts).
-pub fn what(job: &Job, t: &Tally) -> String {
-    let full = title(job, t);
-    match full.rfind(" from ") {
-        Some(i) => full[..i].to_string(),
-        None => full,
     }
 }
 
