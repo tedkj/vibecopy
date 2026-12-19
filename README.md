@@ -240,9 +240,9 @@ And an `apply` of a plan, trimmed the same way:
   background runs' files in `runs`.
 - **Portable:** run from a USB stick (or with a file named `portable` next to the exe) it keeps
   all of that in `VibeCopy-data` beside the exe instead, and writes nothing to the PC's profile or
-  registry, except the elevated command line's admin-only key below. The PC's own disk (the one
-  with Windows or with your profile on it) never counts as a stick, whatever kind of disk it is:
-  there only the `portable` file makes a copy portable. A path on the stick itself
+  registry, except the elevated command line's admin-only key below. A copy on the drive that
+  holds Windows or your AppData folder is never taken for a stick, whatever kind of disk it is:
+  there only a file named `portable` makes it portable. A path on the stick itself
   (a queued job's sources, destination and parts, a recent destination) is remembered without its
   drive letter, so the queue still finds it when the stick gets another letter. A queue paused on
   one PC and resumed on another means that PC's drives and folders for everything off the stick,
