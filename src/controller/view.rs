@@ -250,7 +250,7 @@ impl App {
         let entries = self.entries.borrow();
         let busy: Vec<String> = entries.iter().filter(|e| e.ctl.is_some()).map(|e| e.drive.clone()).collect();
         let rows: Vec<JobRow> = entries.iter().map(|e| self.row(e, &busy)).collect();
-        let (mut queued, mut running, mut done, mut failed) = (0u64, 0u64, 0u64, 0u64);
+        let (mut queued, mut running, mut done, mut failed, mut failed_files) = (0u64, 0u64, 0u64, 0u64, 0u64);
         let mut speed = 0.0;
         let mut any_speed = false;
         let (mut bar_done, mut bar_total) = (0u64, 0u64);
@@ -260,6 +260,7 @@ impl App {
             let j = e.shared.lock().unwrap();
             let t = j.tally();
             failed += t.failed;
+            failed_files += t.failed_files;
             match j.state {
                 State::Running => running += 1,
                 State::Done => done += 1,
@@ -294,7 +295,7 @@ impl App {
                 Tile { caption: "RUNNING".into(), value: jobs(running).into(), alert: false },
                 Tile { caption: "SPEED".into(), value: if any_speed { format::speed(speed).into() } else { "—".into() }, alert: false },
                 Tile { caption: "DONE".into(), value: jobs(done).into(), alert: false },
-                Tile { caption: "FAILED".into(), value: format::plural(failed, "file", "files").into(), alert: failed > 0 },
+                Tile { caption: "FAILED".into(), value: super::failed_what(failed, failed_files).into(), alert: failed > 0 },
             ],
         );
         let states: Vec<State> = self.entries.borrow().iter().map(|e| e.state()).collect();

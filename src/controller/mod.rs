@@ -1117,13 +1117,7 @@ impl App {
         match state {
             State::Done if !self.quitting.get() => {
                 if tally.failed > 0 {
-                    // A folder that could not be read or made is named as a folder, never as a file.
-                    let (dirs, files) = (tally.failed - tally.failed_files, tally.failed_files);
-                    let what = match (dirs, files) {
-                        (0, f) => crate::format::files(f),
-                        (d, 0) => crate::format::folders(d),
-                        (d, f) => format!("{} and {}", crate::format::folders(d), crate::format::files(f)),
-                    };
+                    let what = failed_what(tally.failed, tally.failed_files);
                     self.toast_do(format!("{what} failed in {title}. The rest is done."), ToastKind::Error, ToastDo::Show(id));
                 } else {
                     let verb = if mode == Mode::Move { "Moved" } else { "Copied" };
@@ -1507,6 +1501,17 @@ impl App {
 
     pub fn control(&self, id: u64) -> Option<Arc<Control>> {
         self.entries.borrow().iter().find(|e| e.id == id).and_then(|e| e.ctl.clone())
+    }
+}
+
+/// What failed, from the failed items and the files among them: a folder that could not be read
+/// or made is named as a folder, never as a file ("1 folder and 2 files"). The end-of-job toast
+/// and the FAILED tile say it the same way.
+fn failed_what(failed: u64, failed_files: u64) -> String {
+    match (failed.saturating_sub(failed_files), failed_files) {
+        (0, f) => crate::format::files(f),
+        (d, 0) => crate::format::folders(d),
+        (d, f) => format!("{} and {}", crate::format::folders(d), crate::format::files(f)),
     }
 }
 
