@@ -553,7 +553,7 @@ impl App {
         match crate::cli::parse(args) {
             // A refused request: its toast is its only record, kept as a "Not added" is.
             // An unknown option never gets here from this build's own starts (`main` exits 2 on
-            // it first, RH-L2), only from a message something else left in the inbox.
+            // it first), only from a message something else left in the inbox.
             Err(e) => self.toast(format!("{NOT_ADDED} {e}"), ToastKind::Error),
             Ok(a) if a.sources.is_empty() => {}
             Ok(a) => match a.dest {

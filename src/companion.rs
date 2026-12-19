@@ -3370,7 +3370,7 @@ fn plan(a: &PlanArgs, svc: &Services, hooks: &PlanHooks) -> core::Outcome<J> {
             }
         }
     }
-    // A plan that could not be saved has no id, so it is not ready either (writer round L1): said
+    // A plan that could not be saved has no id, so it is not ready either: said
     // in refusals beside the error (a link on the way says own_folder_link already).
     if save_error.is_some() && !refusals.contains(&"own_folder_link") {
         refusals.push("not_saved");

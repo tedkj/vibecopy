@@ -2871,7 +2871,7 @@ impl Work<'_, '_> {
         let want_id = row.id.as_deref().and_then(parse_id);
         // No reparse point goes but a cloud file (OneDrive's and every cloud-files provider's tag,
         // or a placeholder): a link, an App Execution Alias or any other tag whose data is not the
-        // file's own bytes is kept, as before this round.
+        // file's own bytes is kept.
         let reparse_ok = now.attrs & A_REPARSE == 0 || cloud_tag(now.tag) || (now.placeholder() && !now.is_link());
         let same_stamp = stamp.is_some_and(|s| now.stamp() == s || (cloud && (now.size, now.mtime, now.id) == (s.0, s.1, s.3)));
         let unchanged = same_stamp && reparse_ok && now.size == row.size && now.mtime == row.mtime && (want_id.is_none() || now.id == want_id);

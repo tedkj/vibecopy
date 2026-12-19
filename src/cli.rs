@@ -60,8 +60,8 @@ impl std::fmt::Display for Error {
 }
 
 /// False when `parse` finds an option VibeCopy does not take: `main` then exits 2 before any
-/// window, file or second-start message. The same grammar as `parse`, since it is `parse`
-/// (RH-L2); any other mistake (`--to` without files) is said in the window.
+/// window, file or second-start message. The same grammar as `parse`, since it is `parse`;
+/// any other mistake (`--to` without files) is said in the window.
 pub fn known_options(args: &[OsString]) -> bool {
     !matches!(parse(args), Err(Error::Unknown(_)))
 }
