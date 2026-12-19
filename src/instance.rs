@@ -826,8 +826,12 @@ pub fn busy(e: &std::io::Error) -> bool {
 /// descriptor is put on the file at every take, so a file that was there with another
 /// one (the folder's inherited descriptor lets a sandbox of this user read it, and so hold it)
 /// is this user's own again before it counts as the lock. Without `me` (the token cannot be
-/// read) nothing is taken or made: fail closed, never a lock file a sandbox can hold.
+/// read) nothing is taken or made: fail closed, never a lock file a sandbox can hold. The name
+/// is opened as itself, and a link there or a file with a second name (a hard link) is refused
+/// before its descriptor is touched: what either leads to may be any file, and a window run as
+/// administrator would otherwise hand it to this user.
 fn lock_file(path: &Path, me: Option<&User>) -> std::io::Result<Lock> {
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle};
     let Some(sd) = me.and_then(|me| me.own(MEDIUM)) else {
         return Err(std::io::Error::other("this user's own descriptor for it cannot be made"));
     };
@@ -838,11 +842,20 @@ fn lock_file(path: &Path, me: Option<&User>) -> std::io::Result<Lock> {
     let name = crate::host::wide_path(path);
     // SAFETY: a NUL-terminated path; attributes that live through the call; the handle is
     // closed once, by `Lock`.
-    let h = unsafe { CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE | WRITE_DAC | WRITE_OWNER, 0, &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut()) };
+    let h = unsafe { CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE | WRITE_DAC | WRITE_OWNER, 0, &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut()) };
     if h == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error());
     }
     let lock = Lock { handle: h, _plain: None };
+    // SAFETY: plain data, filled by the call.
+    let mut fi: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle above; a struct to fill.
+    if unsafe { GetFileInformationByHandle(h, &mut fi) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || fi.nNumberOfLinks > 1 {
+        return Err(std::io::Error::other("its lock file is a link or a second name of another file, so it was not used"));
+    }
     // SAFETY: the handle above (WRITE_DAC for the DACL, WRITE_OWNER for the label); a
     // descriptor that lives through the call.
     if unsafe { SetKernelObjectSecurity(h, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION, sd.0) } == 0 {
