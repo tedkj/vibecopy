@@ -43,6 +43,8 @@ export struct Tile {
     value: string,
     // Shown in the danger colour (failures).
     alert: bool,
+    // The full wording a screen reader gets when the value is shortened; empty: the value.
+    detail: string,
 }
 
 // Text helpers only Rust can do (the window cannot cut a string): paths elided in the middle.

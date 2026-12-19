@@ -1515,6 +1515,16 @@ fn failed_what(failed: u64, failed_files: u64) -> String {
     }
 }
 
+/// The FAILED tile's value: one short count. When both folders and files failed it reads
+/// "3 items" (the full wording would be cut off in the narrow tile, which reads as a wrong
+/// count); the tile's accessible description and the toast keep the full wording.
+fn failed_tile(failed: u64, failed_files: u64) -> String {
+    match (failed.saturating_sub(failed_files), failed_files) {
+        (d, f) if d > 0 && f > 0 => crate::format::plural(failed, "item", "items"),
+        _ => failed_what(failed, failed_files),
+    }
+}
+
 /// A folder by its name ("Backup"), a drive by its root ("E:\\").
 pub(crate) fn folder_name(p: &Path) -> String {
     match paths::short(p).file_name() {

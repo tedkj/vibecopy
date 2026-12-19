@@ -17,7 +17,7 @@ component TileBox inherits Chamfer {
     max-width: 150px;
     accessible-role: text;
     accessible-label: root.tile.caption + " " + root.tile.value;
-    accessible-description: root.tile.value;
+    accessible-description: root.tile.detail != "" ? root.tile.detail : root.tile.value;
     VerticalLayout {
         padding-left: 10px;
         padding-right: 10px;

@@ -291,11 +291,11 @@ impl App {
         sync(
             &self.view.tiles,
             vec![
-                Tile { caption: "QUEUED".into(), value: jobs(queued).into(), alert: false },
-                Tile { caption: "RUNNING".into(), value: jobs(running).into(), alert: false },
-                Tile { caption: "SPEED".into(), value: if any_speed { format::speed(speed).into() } else { "—".into() }, alert: false },
-                Tile { caption: "DONE".into(), value: jobs(done).into(), alert: false },
-                Tile { caption: "FAILED".into(), value: super::failed_what(failed, failed_files).into(), alert: failed > 0 },
+                Tile { caption: "QUEUED".into(), value: jobs(queued).into(), alert: false, ..Default::default() },
+                Tile { caption: "RUNNING".into(), value: jobs(running).into(), alert: false, ..Default::default() },
+                Tile { caption: "SPEED".into(), value: if any_speed { format::speed(speed).into() } else { "—".into() }, alert: false, ..Default::default() },
+                Tile { caption: "DONE".into(), value: jobs(done).into(), alert: false, ..Default::default() },
+                Tile { caption: "FAILED".into(), value: super::failed_tile(failed, failed_files).into(), detail: super::failed_what(failed, failed_files).into(), alert: failed > 0 },
             ],
         );
         let states: Vec<State> = self.entries.borrow().iter().map(|e| e.state()).collect();
