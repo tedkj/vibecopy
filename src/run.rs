@@ -23,7 +23,7 @@ use crate::job::{How, ItemState, Job, Mode, Phase, Stage};
 use crate::move_::{self, Evidence};
 use crate::paths::{self, long};
 use crate::verify;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -99,6 +99,8 @@ struct Run<'a> {
     slack: u64,
     /// The job was read back from queue.json (`Job::restored`).
     restored: bool,
+    /// The folders this run has made, merged into or looked at again (`folder_again`).
+    looked: HashSet<usize>,
 }
 
 /// Run `job` until it is finished, paused, cancelled, stopped or waiting for answers.
@@ -261,7 +263,7 @@ fn run_job(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note
         }
     }
     let slack = crate::conflict::SAME_TIME;
-    let mut r = Run { job, disk, ctl, note, id, dest, mode, verify, same_volume: HashMap::new(), parents, twins, groups, named: BTreeMap::new(), told: false, slack, restored };
+    let mut r = Run { job, disk, ctl, note, id, dest, mode, verify, same_volume: HashMap::new(), parents, twins, groups, named: BTreeMap::new(), told: false, slack, restored, looked: HashSet::new() };
     r.index_named();
     set_live(job, |l| l.phase = Phase::Copying);
     let n = job.lock().unwrap().items.len();
@@ -526,8 +528,33 @@ impl Run<'_> {
             j.live.cur_done = 0;
             j.live.phase = Phase::Copying;
         }
+        if it.dir {
+            self.looked.insert(i);
+        } else if let Some(p) = self.parents[i] {
+            self.folder_again(p);
+        }
         let target = self.target_of(i);
         if it.dir { self.folder(i, &it, target, policy) } else { self.file(i, &it, target, policy) }
+    }
+
+    /// A folder the job made or merged into before this run (before a pause, or before a retry)
+    /// that is gone from the destination now is made again, with the folders above it, as the
+    /// destination itself is: else every file in it would fail, and fail again on each retry,
+    /// since its folder counts as done. Looked at once per folder and run.
+    fn folder_again(&mut self, p: usize) {
+        if !self.looked.insert(p) {
+            return;
+        }
+        if let Some(up) = self.parents[p] {
+            self.folder_again(up);
+        }
+        let (done, src, target) = {
+            let j = self.job.lock().unwrap();
+            (matches!(j.items[p].state, ItemState::Done(How::Made | How::Merged)), src_of(&j, &self.parents, p), self.target_in(&j, p))
+        };
+        if done && matches!(self.disk.stat(&long(&target)), Err(e) if copy::is_gone(&e)) && self.disk.create_dir(&long(&target)).is_ok() {
+            self.disk.copy_dir_attributes(&long(&src), &long(&target));
+        }
     }
 
     fn source_key(src: &Path) -> String {
