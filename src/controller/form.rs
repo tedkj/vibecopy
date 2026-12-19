@@ -54,6 +54,9 @@ pub(crate) struct Form {
     /// A pick refused (its name cannot be text), with the field text it left: said while the
     /// field still holds that.
     pub refused: Option<(String, String)>,
+    /// What a `--to` request set the Verify box to (`new_job_to`): Start saves the box as the
+    /// default only when the user changed it from that, never a request's own choice.
+    pub verify_asked: Option<bool>,
 }
 
 impl Form {
@@ -213,16 +216,17 @@ impl App {
         g.set_policy(p.policy.clamp(0, 4));
         let recent = self.recent();
         let mut first = recent.first().cloned().unwrap_or_default();
+        let mut verify_asked = None;
         if let Some((dest, verify)) = &to {
             // A full path that text can hold (`open` normalized it).
             first = dest.to_string_lossy().into_owned();
             g.set_verify(*verify || p.verify);
+            verify_asked = Some(*verify || p.verify);
         }
         g.set_dest(first.as_str().into());
         // Shown cleaned; a pick takes the stored text (by its index), exactly.
         super::view::sync(&self.view.recent, recent.iter().map(|r| SharedString::from(paths::clean(r))).collect());
-        *self.form.borrow_mut() =
-            Some(Form { id: self.next_seq(), sources: Vec::new(), walked: None, walk_seq: 0, walk_ctl: Arc::new(Control::default()), probe: None, probe_seq: 0, probe_for: None, pick_seq: 0, set: Some(first), refused: None });
+        *self.form.borrow_mut() = Some(Form { id: self.next_seq(), sources: Vec::new(), walked: None, walk_seq: 0, walk_ctl: Arc::new(Control::default()), probe: None, probe_seq: 0, probe_for: None, pick_seq: 0, set: Some(first), refused: None, verify_asked });
         self.form_add_sources(sources);
         self.ui.set_new_open(true);
         self.form_changed();
@@ -417,8 +421,12 @@ impl App {
         let policy = Policy::from_index(g.get_policy());
         let Some(f) = self.form.borrow_mut().take() else { return };
         let policy_index = policy.index();
+        // A box a request ticked and the user left so is that job's, not the default.
+        let keep_verify = f.verify_asked == Some(verify);
         self.change_prefs(move |p| {
-            p.verify = verify;
+            if !keep_verify {
+                p.verify = verify;
+            }
             p.policy = policy_index;
         });
         let walked = f.walked.clone();
