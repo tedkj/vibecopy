@@ -2303,6 +2303,14 @@ impl Work<'_, '_> {
         if self.st[i].dir.is_some() {
             return Ok(Out::Done("made"));
         }
+        // Another source of this plan has a folder of the same name, and its row put that folder
+        // here a moment ago (two cards' DCIM into a place that had none): this one goes into it,
+        // as the window merges the two. Only the very folder this run made or renamed there.
+        if let Ok(h) = open_child_dir(parent, &l.tname)
+            && self.made_earlier(i, raw(&h))
+        {
+            return Ok(Out::Done("merged"));
+        }
         // A move on one drive: the folder goes whole by a rename, as the window's does (only a
         // folder the destination does not have; never a "(2)" folder: a move never keeps both).
         if self.plan.rows[i].action == "make"
@@ -2337,6 +2345,24 @@ impl Work<'_, '_> {
             let _ = set_basic(raw(&h), 0, (cur.attrs & !(A_DIRECTORY | A_REPARSE)) | (a & KEEP_DIR));
         }
         Ok(Out::Done("made"))
+    }
+
+    /// Whether the folder at `h` (at row `i`'s target) is the one an earlier row of this run put at
+    /// that very place: made there (its recorded identity) or renamed there (its source's own
+    /// identity, which a rename keeps). A file system that gives no identity proves nothing.
+    fn made_earlier(&self, i: usize, h: HANDLE) -> bool {
+        let Some(id) = identity(h) else { return false };
+        let l = &self.laid[i];
+        let at = l.tdir.join(&l.tname);
+        (0..i).any(|k| {
+            let o = &self.laid[k];
+            if !o.dir || o.ask != Ask::Make || self.st[k].result.as_deref() != Some("done") || !crate::paths::same_path(&o.tdir.join(&o.tname), &at) {
+                return false;
+            }
+            let made = self.st[k].dir.as_deref().and_then(parse_id);
+            let renamed = if self.st[k].renamed { self.plan.rows[k].id.as_deref().and_then(parse_id) } else { None };
+            made == Some(id) || renamed == Some(id)
+        })
     }
 
     /// The attributes of row `i`'s source folder, looked at as itself.
@@ -3107,6 +3133,8 @@ fn counts(plan: &PlanFile, laid: &[Laid], st: &[RowState]) -> Counts {
                 match a {
                     // A folder a rename put in place was not made.
                     Ask::Make if s.renamed => {}
+                    // Put into the folder another source's row of this run had made there.
+                    Ask::Make if s.dir.is_none() => c.merged += 1,
                     Ask::Make => c.made += 1,
                     Ask::Merge => c.merged += 1,
                     Ask::Replace => c.replaced += 1,
