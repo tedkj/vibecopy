@@ -1809,15 +1809,23 @@ fn kept_any(head: &Head) -> bool {
 /// `partial` now, while 0.2.5 ended such a run `done`. Such a done run is resumed with
 /// `--retry-failed`; one whose kept originals all lack something that did not travel stays done.
 /// Its counts first (a run that kept none), then its plan and journal (for an elevated shell, the
-/// lines its key proves) say whether a row may pass; anything unreadable counts as none. This is
+/// lines its key proves) say whether a row may pass; a plan that cannot be read is refused as
+/// resume refuses it (`done_plan_gone`), a journal that cannot be read counts as none. This is
 /// `start resume`'s look only: resume itself judges the journal it reads once and acts on.
-fn kept_originals(svc: &Services, c: &OwnFolder, head: &Head, rec: Option<&RunRecord>) -> bool {
+fn kept_originals(svc: &Services, c: &OwnFolder, head: &Head, rec: Option<&RunRecord>) -> Result<bool, Failure> {
     if !kept_any(head) {
-        return false;
+        return Ok(false);
     }
-    let Ok((plan, laid, _)) = load_plan(svc, &head.plan) else { return false };
-    let Ok((evs, _)) = read_journal_keyed(c, &head.id, rec.map(|r| &r.key), &|_| {}) else { return false };
-    any_kept_may_pass(&plan.mode, &laid, &rebuild(laid.len(), &evs, plan.mode == "move"))
+    let (plan, laid, _) = load_plan(svc, &head.plan).map_err(|_| done_plan_gone())?;
+    let Ok((evs, _)) = read_journal_keyed(c, &head.id, rec.map(|r| &r.key), &|_| {}) else { return Ok(false) };
+    Ok(any_kept_may_pass(&plan.mode, &laid, &rebuild(laid.len(), &evs, plan.mode == "move")))
+}
+
+/// A done move that kept originals whose plan is gone, older than 30 days or unreadable: no retry
+/// can try those originals again without it, and there is nothing to end (discard refuses a done
+/// run). resume, resume --retry-failed and start resume all answer this.
+fn done_plan_gone() -> Failure {
+    Failure::refused("That run is done and its plan is gone, older than 30 days or unreadable, so the originals it kept cannot be tried again; the files are where the run left them.", "done")
 }
 
 /// Why a copy left something of the original behind (None: everything travelled).
@@ -3627,8 +3635,10 @@ pub fn precheck_resume(svc: &Services, which: &str, retry: bool) -> Result<(Stri
     match trusted_state(&head, rec.as_ref()) {
         "running" | "paused" | "partial" => Ok((id, head.plan)),
         // A move 0.2.5 ended with originals kept: only for --retry-failed, as resume itself.
-        "done" if retry && kept_originals(svc, &c, &head, rec.as_ref()) => Ok((id, head.plan)),
-        "done" => Err(Failure::refused("That run is done: nothing is left to do.", "done")),
+        "done" => match kept_originals(svc, &c, &head, rec.as_ref())? {
+            true if retry => Ok((id, head.plan)),
+            _ => Err(Failure::refused("That run is done: nothing is left to do.", "done")),
+        },
         s => Err(Failure::refused("That run was discarded or undone, so it is not resumed.", if s == "discarded" { "discarded" } else { "undone" })),
     }
 }
@@ -3968,12 +3978,13 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     match state.as_str() {
         // A done move with originals kept goes on to its journal (read once, below), which says
         // whether a retry can let one go.
-        "done" if !(a.retry && kept_any(&head)) => return Err(Failure::refused("That run is done: nothing is left to do.", "done")),
+        // Without its plan a done move's kept originals cannot be tried again (done_plan_gone).
+        "done" if !(a.retry && kept_any(&head)) => return Err(if kept_any(&head) && load_plan(svc, &head.plan).is_err() { done_plan_gone() } else { Failure::refused("That run is done: nothing is left to do.", "done") }),
         "discarded" | "undone" | "partly_undone" => return Err(Failure::refused("That run was discarded or undone, so it is not resumed.", if state == "discarded" { "discarded" } else { "undone" })),
         "partial" if !a.retry => return Err(Failure::refused("That run ended with rows not done or originals kept, and nothing left to do; --retry-failed tries those again.", "partial")),
         _ => {}
     }
-    let (plan, laid, plans_folder, sha) = load_plan_hashed(svc, &head.plan).map_err(|f| if f.code == "not_found" || f.state == Some("expired") { Failure::refused("The run's plan is gone or older than 30 days, so the run cannot be resumed (discard ends it).", "plan_gone") } else { f })?;
+    let (plan, laid, plans_folder, sha) = load_plan_hashed(svc, &head.plan).map_err(|f| if state == "done" { done_plan_gone() } else if f.code == "not_found" || f.state == Some("expired") { Failure::refused("The run's plan is gone or older than 30 days, so the run cannot be resumed (discard ends it).", "plan_gone") } else { f })?;
     if let Some(r) = &rec {
         same_plan_bytes(r, sha.as_deref())?;
     }
