@@ -24,7 +24,7 @@ about 7 MB of memory when idle.
 - Copies and moves files and folders between local drives, USB sticks and network shares you
   can already open in Explorer. A move on the same drive is a rename.
 - Runs one job at a time per destination drive (two copies onto one disk only fight each other),
-  and jobs to different drives side by side.
+  and jobs to different drives side by side, two at a time.
 - Shows the overall progress on its taskbar button.
 - Can be started from the command line: `VibeCopy.exe --to <destination> <files or folders...>`
   queues the job in the window and starts it at once, with the conflict rule you last picked.
@@ -51,7 +51,7 @@ advice.
 |---|---|
 | `plan <source>... --to <folder> [--move] [--if-exists ask\|skip\|keep-both\|overwrite\|overwrite-older] [--set <path>=skip\|keep-both\|overwrite]... [--download-online] [--verify\|--no-verify] [--exclude <pattern>]... [--items N] [--limit N] [--max <time>]` | What copying (or moving) would do, without changing anything: each file and folder as a row (new, replace, keep both, skip, ask, blocked, unreadable), the files that would replace one already there first, how much would be written and whether it fits. The plan is saved under an id in VibeCopy's own data folder |
 | `apply <plan id> [--verify] [--limit N] [--max <time>]` | Carries out that plan, once, exactly as planned: each row done as the plan says, or not at all (`changed`) when its source or target is no longer what the plan saw. Answers with the run's id |
-| `start plan ...` / `start apply <plan id>` / `start resume <run>`, `status <run>`, `stop <run>`, `runs` | The same in the background, for a look or a copy that outlasts a caller's timeout: progress (items looked at; rows, bytes, the file being copied), a stop that pauses inside the file, the list of runs |
+| `start plan ...` / `start apply <plan id>` / `start resume <run>`, `status <run>`, `stop <run>`, `runs` | The same in the background, for a look or a copy that outlasts a caller's timeout: progress (items looked at; rows, bytes, the file being copied), a stop that ends the copy inside the file (that file starts again on resume), the list of runs |
 | `resume <run or plan id> [--retry-failed]` | Carries on with a run that was paused (its time limit, a stop), cut short (a kill, the PC off) or stopped by a destination that went |
 | `discard <run>` | Ends a paused or cut-short run: its temporary files go, what it copied stays |
 | `undo <run>` | Takes a copy run back: deletes exactly the files and folders that run made, each only if it is still as made |
@@ -166,7 +166,7 @@ A real run, trimmed where it says `...` (the scratch folder it ran in shown as `
     "verify": true,
     "if_exists": "overwrite",
     "counts": { "files": 6, "folders": 4, "bytes": 8302, "copy": 4, "replace": 2, "replace_over_newer": 1, ... },
-    "bytes": { "to_write": 8302, "replaced": 30, "online_only": 0 },
+    "bytes": { "to_write": 8302, "by_rename": 0, "replaced": 30, "online_only": 0 },
     "free_bytes": 213126512640,
     "enough_space": true,
     "walk": { "complete": true, "cut": null, "elapsed_ms": 7, "items": 11 },
@@ -211,10 +211,12 @@ And an `apply` of a plan, trimmed the same way:
     "mode": "copy",
     "verify": false,
     "dest": "C:\\Work\\dest",
-    "counts": { "rows": 5, "done": 5, "copied": 3, "replaced": 0, "made": 1, "merged": 1, "moved": 0, "source_kept": 0, "skipped": 0, "not_done": 0, "changed": 0, "left": 0 },
+    "dest_made": 0,
+    "counts": { "rows": 5, "done": 5, "copied": 3, "replaced": 0, "made": 1, "merged": 1, "renamed": 0, "moved": 0, "source_kept": 0, "skipped": 0, "not_done": 0, "changed": 0, "left": 0 },
     "bytes": { "written": 3005, "to_write": 3005 },
     "temps_removed": 0,
     "temps_left": 0,
+    "temps_unlisted": 0,
     "items": [
       { "path": "Photos", "action": "merge", "kind": "folder", "result": "done" },
       { "path": "Photos\\2026", "action": "make", "kind": "folder", "result": "done" },
