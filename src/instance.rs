@@ -446,8 +446,9 @@ enum Claim {
     Busy,
 }
 
-/// FILE_FLAG_DELETE_ON_CLOSE and DELETE, as `OpenOptions` takes them.
+/// FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT and DELETE, as `OpenOptions` takes them.
 const DELETE_ON_CLOSE: u32 = windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+const AS_ITSELF: u32 = windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 const DELETE: u32 = windows_sys::Win32::Storage::FileSystem::DELETE;
 
 /// Claim a message's file. It is opened with no sharing at all and delete-on-close, so the
@@ -455,10 +456,11 @@ const DELETE: u32 = windows_sys::Win32::Storage::FileSystem::DELETE;
 /// while the handle lives), and the file goes when the handle closes, here. Both the window
 /// (`accept`) and the start (`handed`) claim this way. `remove_file` is no claim: it opens with
 /// delete sharing and then marks the file, so two at once can both succeed (measured: in about
-/// 6 of 10 simultaneous pairs); nor is a rename (both succeed).
+/// 6 of 10 simultaneous pairs); nor is a rename (both succeed). The name is opened as itself: a
+/// link someone put in the inbox is what goes, never the file it leads to.
 fn claim_file(file: &Path) -> Claim {
     use std::os::windows::fs::OpenOptionsExt;
-    match std::fs::OpenOptions::new().access_mode(DELETE).share_mode(0).custom_flags(DELETE_ON_CLOSE).open(file) {
+    match std::fs::OpenOptions::new().access_mode(DELETE).share_mode(0).custom_flags(DELETE_ON_CLOSE | AS_ITSELF).open(file) {
         Ok(_) => Claim::Mine, // the handle drops here: the file goes with it
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Claim::Gone,
         Err(_) => Claim::Busy,
