@@ -318,10 +318,36 @@ pub fn claim(read_only: bool, base: &str, inbox: &Path, args: &[OsString]) -> St
     claim_with(base, inbox, args, &tell)
 }
 
-/// Whether this process runs as administrator (its integrity level is above medium). A token that
-/// cannot be read counts as one: such a window then waits for a click too.
+/// Whether this process runs as administrator: its token is the raised half of a split token
+/// (Run as administrator, with UAC on). With UAC off, or as the built-in Administrator, every
+/// process of the account has the same rights, so nothing with fewer rights could have left what
+/// the window reads, and such a window acts as a normal one. A token that cannot be read counts
+/// as raised: such a window then waits for a click too.
 pub fn elevated() -> bool {
-    User::current().is_none_or(|u| u.level > MEDIUM)
+    raised(elevation_type())
+}
+
+/// The elevation type of this process's token (None: it cannot be read).
+fn elevation_type() -> Option<windows_sys::Win32::Security::TOKEN_ELEVATION_TYPE> {
+    let mut tok: HANDLE = std::ptr::null_mut();
+    // SAFETY: the current process's token, query only; closed once below.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) } == 0 {
+        return None;
+    }
+    let t = token_info(tok, windows_sys::Win32::Security::TokenElevationType);
+    // SAFETY: opened above.
+    unsafe { CloseHandle(tok) };
+    // The class is one 32-bit value, the first four bytes of the buffer.
+    t.map(|b| b[0] as u32 as windows_sys::Win32::Security::TOKEN_ELEVATION_TYPE)
+}
+
+/// A token of elevation type `t` counts as run as administrator unless it plainly says it is not
+/// raised: the unraised half of a split token, or an account with no split at all (UAC off, the
+/// built-in Administrator), whatever its integrity level. Unreadable, or a type Windows does not
+/// document: raised.
+fn raised(t: Option<windows_sys::Win32::Security::TOKEN_ELEVATION_TYPE>) -> bool {
+    use windows_sys::Win32::Security::{TokenElevationTypeDefault, TokenElevationTypeLimited};
+    t != Some(TokenElevationTypeDefault) && t != Some(TokenElevationTypeLimited)
 }
 
 /// The messages waiting in the inbox (`pending`); none for a read-only portable copy, since taking
@@ -575,34 +601,11 @@ impl Drop for StartProc {
     }
 }
 
-/// The integrity level of the process behind `h` (None: its token cannot be read).
-fn level_of(h: HANDLE) -> Option<u32> {
-    let mut tok: HANDLE = std::ptr::null_mut();
-    // SAFETY: a process handle the caller holds; the token is opened for query only and closed
-    // once below.
-    if unsafe { OpenProcessToken(h, TOKEN_QUERY, &mut tok) } == 0 {
-        return None;
-    }
-    let label = token_info(tok, TokenIntegrityLevel);
-    // SAFETY: opened above.
-    unsafe { CloseHandle(tok) };
-    let label = label?;
-    // SAFETY: the buffer holds a TOKEN_MANDATORY_LABEL whose SID points into it.
-    unsafe { last_rid((*(label.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid) }
-}
-
 /// `sender`, with the start's process kept open when it runs (`StartProc`; None for any other
-/// answer, and for this process).
+/// answer, and for this process). The id and time a message names prove only that such a process
+/// runs, never that it wrote the message: any program that can write the inbox can name any
+/// process. So a window run as administrator starts nothing by a message alone (`App::inbox`).
 fn look(name: &str, created: Option<u64>) -> (Sender, Option<StartProc>) {
-    look_from(name, created, User::current().map(|u| u.level))
-}
-
-/// `look` by a window whose own integrity level is `mine` (None: it cannot be read). A start
-/// counts as running only when its level is no lower than that: the inbox is a folder any program
-/// of this account can write (and on a FAT stick, a sandboxed one too), so a message from a
-/// program with fewer rights than the window is never acted on with the window's rights. A real
-/// second start always has the window's level, or it could not have opened its event.
-fn look_from(name: &str, created: Option<u64>, mine: Option<u32>) -> (Sender, Option<StartProc>) {
     use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZATION_SYNCHRONIZE};
     let Some(pid) = name.get(32..).and_then(|s| s.strip_prefix('-')).and_then(|s| s.strip_suffix(".json")).and_then(|s| s.parse::<u32>().ok()) else {
@@ -628,12 +631,6 @@ fn look_from(name: &str, created: Option<u64>, mine: Option<u32>) -> (Sender, Op
             WAIT_TIMEOUT => by_time(created_of(h)),
             WAIT_OBJECT_0 => Sender::Ended,
             _ => Sender::Unknown,
-        };
-        // Running, but with fewer rights than this window, or either level unknown: not told.
-        let s = match (s, level_of(h), mine) {
-            (Sender::Runs, Some(theirs), Some(mine)) if theirs >= mine => Sender::Runs,
-            (Sender::Runs, ..) => Sender::Unknown,
-            (s, ..) => s,
         };
         (s, (s == Sender::Runs).then_some(held))
     }

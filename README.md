@@ -133,9 +133,11 @@ paths, exact; the summary never names a file. The window's queue and the command
 two separate queues: neither sees, pauses or resumes the other's. The window's own start line
 (`VibeCopy.exe --to <folder> <files>`, used by Send To) still queues and starts a job in the window
 at once with the rule last picked there; scripts and agents use `plan` and `apply`. A window
-started as administrator is the exception: a request another start hands it opens the New job
-dialog and waits for Start, and its saved queue comes back paused, so nothing a program without
-admin rights could have left in the profile runs there without a click.
+started with Run as administrator while UAC is on is the exception: a request another start hands
+it opens the New job dialog and waits for Start, and its saved queue comes back paused, so nothing
+a program without admin rights could have left in the profile runs there without a click. With UAC
+off, or as the built-in Administrator, every program of the account has the same rights, and the
+window works as a normal one.
 
 A background run (`start`) leaves the terminal's job when the job allows it, so it keeps running
 after the terminal closes. `stop <run>` ends it, and a copy it stops waits paused for `resume`. With `--out <file> --overwrite`, the old file is
