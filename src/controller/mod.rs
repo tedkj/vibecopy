@@ -562,8 +562,15 @@ impl App {
                 None if self.ui.get_confirm_open() => self.toast(left_out(&a.sources, "sent", "the Quit question"), ToastKind::Info),
                 // A second Send To while the New job dialog is open joins it, as a drop does,
                 // never replacing the first one's files unsaid, but only in its own mode
-                // (`join_form`).
-                None if self.form.borrow().is_some() => self.join_form(a.sources, a.mode),
+                // (`join_form`). A window run as administrator says when they join: any program
+                // that can write the inbox could have sent them.
+                None if self.form.borrow().is_some() => {
+                    let said = (ask && a.mode == self.form_mode()).then(|| joined_as_admin(&a.sources));
+                    self.join_form(a.sources, a.mode);
+                    if let Some(t) = said {
+                        self.toast(t, ToastKind::Info);
+                    }
+                }
                 None => self.new_job(a.sources, a.mode),
                 // Exact (a trailing dot or space is part of a name); a name text cannot hold is
                 // refused, never rounded to a lookalike.
@@ -1501,6 +1508,13 @@ pub(crate) fn not_merged(sources: &[PathBuf], mode: Mode) -> String {
 /// What a window run as administrator says when another start's `--to` request waits in the New
 /// job dialog instead of starting.
 const ASKED_AS_ADMIN: &str = "VibeCopy runs as administrator, so a copy another start asked for does not begin by itself. Check it, then press Start.";
+
+/// What a window run as administrator says when another start's files join the open New job
+/// dialog (`open`).
+fn joined_as_admin(sources: &[PathBuf]) -> String {
+    let (what, was, _) = named(sources);
+    format!("VibeCopy runs as administrator: {what} {was} sent by another start and added to the New job dialog. Check its files before you press Start.")
+}
 
 /// How a request left out or refused begins (`not_merged`, `left_out`, `open_args`): the toast cap
 /// never drops one.
