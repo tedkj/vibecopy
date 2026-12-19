@@ -1103,7 +1103,14 @@ impl App {
         match state {
             State::Done if !self.quitting.get() => {
                 if tally.failed > 0 {
-                    self.toast_do(format!("{} failed in {}. The rest is done.", crate::format::plural(tally.failed, "file", "files"), title), ToastKind::Error, ToastDo::Show(id));
+                    // A folder that could not be read or made is named as a folder, never as a file.
+                    let (dirs, files) = (tally.failed - tally.failed_files, tally.failed_files);
+                    let what = match (dirs, files) {
+                        (0, f) => crate::format::files(f),
+                        (d, 0) => crate::format::folders(d),
+                        (d, f) => format!("{} and {}", crate::format::folders(d), crate::format::files(f)),
+                    };
+                    self.toast_do(format!("{what} failed in {title}. The rest is done."), ToastKind::Error, ToastDo::Show(id));
                 } else {
                     let verb = if mode == Mode::Move { "Moved" } else { "Copied" };
                     let checked = if tally.hashed > 0 && tally.unchecked == 0 { ", verified" } else { "" };
