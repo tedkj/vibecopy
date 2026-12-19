@@ -628,8 +628,11 @@ impl Run<'_> {
                             let mut j = self.job.lock().unwrap();
                             j.items[i].state = ItemState::Done(How::Renamed);
                             for k in range {
-                                // Everything in it went along (a skipped link too: it moved).
-                                if !j.items[k].state.settled() || matches!(j.items[k].state, ItemState::Skipped(_)) {
+                                // Everything in it went along (a skipped link too: it moved; and
+                                // what the count could not read, a folder it could not list or a
+                                // name Windows does not allow: gone from the old place, it could
+                                // never be read there again, so it is not left as failed).
+                                if !j.items[k].state.settled() || matches!(j.items[k].state, ItemState::Skipped(_) | ItemState::Failed { stage: Stage::Read, .. }) {
                                     j.items[k].state = ItemState::Done(How::Renamed);
                                 }
                             }
