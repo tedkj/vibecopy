@@ -1780,6 +1780,27 @@ fn lasting(reason: Option<&str>) -> bool {
     matches!(reason, Some("changed" | "blocked" | "bad_name" | "online_only" | "encrypted" | "unreadable"))
 }
 
+/// A move's file row done with its copy in place and its original kept for a reason that may
+/// pass (in use, it or its copy looked changed, Verify could not prove the copy): `--retry-failed`
+/// tries to let that original go again, checked as the first time (`finish_move`). Never one
+/// kept because something of it did not travel (`ea_not_copied`, `streams_not_copied`): the copy
+/// in place still lacks that.
+fn kept_may_pass(mode: &str, l: &Laid, st: &RowState) -> bool {
+    mode == "move"
+        && !l.dir
+        && matches!(l.ask, Ask::Copy | Ask::Replace | Ask::KeepBoth)
+        && st.result.as_deref() == Some("done")
+        && st.placed.is_some()
+        && !st.gone()
+        && matches!(st.reason.as_deref(), Some("in_use" | "changed" | "copy_changed" | "not_verified"))
+}
+
+/// A move run that ended with originals kept, their copies in place: `partial` now, while 0.2.5
+/// ended such a run `done` (its counts still tell). Either is resumed with `--retry-failed`.
+fn kept_originals(head: &Head) -> bool {
+    head.mode == "move" && head.counts.source_kept > 0
+}
+
 /// Why a copy left something of the original behind (None: everything travelled).
 type Missing = Option<&'static str>;
 
@@ -2207,7 +2228,9 @@ impl Work<'_, '_> {
                 break;
             }
             let st = &self.st[i];
-            if finished(st) {
+            // A move's original kept: let go on a retry, its row counted done already.
+            let again = retry && kept_may_pass(&self.plan.mode, &self.laid[i], st);
+            if finished(st) && !again {
                 continue;
             }
             if st.result.as_deref() == Some("not_done") && (!retry || lasting(st.reason.as_deref())) {
@@ -2222,7 +2245,7 @@ impl Work<'_, '_> {
                 break;
             }
             self.result(i, &out)?;
-            if matches!(out, Out::Done(_) | Out::DoneNote(..)) {
+            if matches!(out, Out::Done(_) | Out::DoneNote(..)) && !again {
                 self.progress.rows_done += 1;
                 if !self.laid[i].dir && matches!(self.laid[i].ask, Ask::Copy | Ask::Replace | Ask::KeepBoth) {
                     self.progress.bytes_done += self.plan.rows[i].size;
@@ -3320,7 +3343,7 @@ fn result_doc(h: &Head, plan: &PlanFile, laid: &[Laid], st: &[RowState], limit: 
     } else if h.mode == "move" && c.source_kept > 0 {
         // A move whose copies are all in place but whose originals are not all gone is not the
         // move that was asked for: said as the window says it (failed there), never exit 0.
-        Some(Failure::new("partial", "Every copy is in place, but some originals were kept, so the move is not complete (result.items says which and why, in each row's note). Nothing was lost.").with_state("originals_kept"))
+        Some(Failure::new("partial", "Every copy is in place, but some originals were kept, so the move is not complete (result.items says which and why, in each row's note). Nothing was lost. Once the reason has passed, resume with --retry-failed tries them again (not one kept because its extended attributes or streams did not travel).").with_state("originals_kept"))
     } else {
         None
     };
@@ -3582,6 +3605,8 @@ pub fn precheck_resume(svc: &Services, which: &str) -> Result<(String, String), 
     }
     match trusted_state(&head, rec.as_ref()) {
         "running" | "paused" | "partial" => Ok((id, head.plan)),
+        // A move 0.2.5 ended with originals kept: for --retry-failed, which resume itself checks.
+        "done" if kept_originals(&head) => Ok((id, head.plan)),
         "done" => Err(Failure::refused("That run is done: nothing is left to do.", "done")),
         s => Err(Failure::refused("That run was discarded or undone, so it is not resumed.", if s == "discarded" { "discarded" } else { "undone" })),
     }
@@ -3920,9 +3945,9 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     let mut rec = if cs::bound_shell(svc.elevated) { Some(run_record_of(svc, &id)?) } else { None };
     let state = trusted_state(&head, rec.as_ref()).to_string();
     match state.as_str() {
-        "done" => return Err(Failure::refused("That run is done: nothing is left to do.", "done")),
+        "done" if !(a.retry && kept_originals(&head)) => return Err(Failure::refused("That run is done: nothing is left to do.", "done")),
         "discarded" | "undone" | "partly_undone" => return Err(Failure::refused("That run was discarded or undone, so it is not resumed.", if state == "discarded" { "discarded" } else { "undone" })),
-        "partial" if !a.retry => return Err(Failure::refused("That run ended with rows not done and nothing left to do; --retry-failed tries those again.", "partial")),
+        "partial" if !a.retry => return Err(Failure::refused("That run ended with rows not done or originals kept, and nothing left to do; --retry-failed tries those again.", "partial")),
         _ => {}
     }
     let (plan, laid, plans_folder, sha) = load_plan_hashed(svc, &head.plan).map_err(|f| if f.code == "not_found" || f.state == Some("expired") { Failure::refused("The run's plan is gone or older than 30 days, so the run cannot be resumed (discard ends it).", "plan_gone") } else { f })?;
@@ -3998,7 +4023,8 @@ fn work(svc: &Services, c: &OwnFolder, head: &mut Head, plan: &PlanFile, laid: V
     head.updated = (svc.now_ms)();
     head.state = if w.halted.is_some() || fatal.is_some() || c2.left > 0 {
         "paused".into()
-    } else if c2.not_done > 0 {
+    } else if c2.not_done > 0 || (plan.mode == "move" && c2.source_kept > 0) {
+        // A move whose originals are not all gone is not done: `--retry-failed` tries them again.
         "partial".into()
     } else {
         "done".into()
