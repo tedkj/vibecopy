@@ -1037,7 +1037,7 @@ pub(crate) enum Ask {
     /// unreadable rows of files (bad names, unreadable at plan time): never done.
     Unreadable,
     /// Rows a plan that can be applied never has (ask, blocked, unknown, not checked, a folder not
-    /// walked): ppliable refuses such a plan before anything is done.
+    /// walked): appliable refuses such a plan before anything is done.
     Never,
 }
 
