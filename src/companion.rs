@@ -109,7 +109,7 @@ const PLAN: core::Cmd = core::Cmd {
         "plan D:\\Photos --to \\\\nas\\backup\\Photos --if-exists ask --set Photos\\2026\\a.jpg=overwrite --set Photos\\2026\\b.jpg=keep-both",
         "plan D:\\OneDrive\\Documents --to E:\\Backup\\2026 --download-online",
     ],
-    result: "summary, id (the plan's id; null when not saved), file (the plan file), ready (true when nothing is left to decide and it fits), refusals [ word ], sources [ path ], dest, mode (copy or move), verify, if_exists, download_online, make_dest (how many missing folders apply makes for the destination: 0 when it is there), set_unmatched [ path ] (--set paths that name no file already at the destination), counts { files, folders, bytes, copy, replace, replace_over_newer, keep_both, twins (keep_both rows kept beside another file of this same copy with the same name), skip, own_folder (rows that would land in VibeCopy's own folders: skipped), ask, answered (rows decided by their own --set answer), blocked, unreadable, unknown, not_checked, links, online_only, excluded, make, merge }, bytes { to_write, replaced, online_only }, streams_not_counted (always true: alternate data streams travel with a copy but their sizes are not in bytes), free_bytes (null: not known), enough_space (null: not known), walk { complete, cut, elapsed_ms, items }, items [ { action, kind, source, path, size, modified, there_size, there_modified, to, note, answer, lossy } ], items_total, more, replace_total, replace_cut (replace rows not listed). path is the row's place below the destination (and below its source's own folder), exact; source is its source's index in sources; to only for keep_both (the name it would get); there_size and there_modified only where a file is already there; answer only for a row with its own --set answer.",
+    result: "summary, id (the plan's id; null when not saved), file (the plan file), ready (true when nothing is left to decide and it fits), refusals [ word ], sources [ path ], dest, mode (copy or move), verify, if_exists, download_online, make_dest (how many missing folders apply makes for the destination: 0 when it is there), set_unmatched [ path ] (--set paths that name no file already at the destination), counts { files, folders, bytes, copy, replace, replace_over_newer, keep_both, twins (keep_both rows kept beside another file of this same copy with the same name), skip, own_folder (rows that would land in VibeCopy's own folders: skipped), ask, answered (rows decided by their own --set answer), blocked, unreadable, unknown, not_checked, links, online_only, excluded, make, merge }, bytes { to_write, by_rename (the part of to_write a move renames into place on the destination's own drive: it needs no free space), replaced, online_only }, streams_not_counted (always true: alternate data streams travel with a copy but their sizes are not in bytes), free_bytes (null: not known), enough_space (free_bytes against to_write less by_rename; null: not known), walk { complete, cut, elapsed_ms, items }, items [ { action, kind, source, path, size, modified, there_size, there_modified, to, note, answer, lossy } ], items_total, more, replace_total, replace_cut (replace rows not listed). path is the row's place below the destination (and below its source's own folder), exact; source is its source's index in sources; to only for keep_both (the name it would get); there_size and there_modified only where a file is already there; answer only for a row with its own --set answer.",
     notes: &[
         "Rows come in this order: replace (those over a newer file first: note there_newer), ask, blocked, unknown, unreadable, keep_both, skip, copy, make and merge, not_checked; within each, in the walk's order. --limit never cuts a replace row up to 10 000 of them (or up to --limit when it is higher); replace_cut counts those not listed. Every row is in the plan file, listed or not.",
         "Refused before anything is listed: a destination inside a source or the same folder as one (inside_source, judged by the folders themselves, a junction or another name for the same folder included), a destination inside VibeCopy's own folders (own_folder; one that holds them is taken, see below), or inside Windows, Program Files or a Startup folder (system_folder; in a shell already elevated, Windows and Program Files are taken as the window takes them, a Startup folder never: this user's, all users' or any other account's); for --move, a source whose own folder is the destination (same_folder: nothing to move), a source inside VibeCopy's own folders (own_folder) or a system folder (system_folder; in a shell already elevated a move out of Windows or Program Files is taken, as for a destination, never out of a Startup folder). A copy of a source into its own folder makes \"(2)\" copies beside it, as the window does.",
@@ -3255,7 +3255,10 @@ fn plan(a: &PlanArgs, svc: &Services, hooks: &PlanHooks) -> core::Outcome<J> {
     let online_bytes: u64 = online.iter().filter(|r| matches!(r.act, Act::Copy | Act::Replace | Act::KeepBoth)).map(|r| r.size).sum();
     let over_newer = rows.iter().filter(|r| r.act == Act::Replace && r.note == Some("there_newer")).count() as u64;
     let not_walked = rows.iter().filter(|r| r.act == Act::Unreadable && r.dir && matches!(r.note, Some("online_only" | "not_walked" | "too_deep" | "access_denied" | "cannot_read" | "link_now"))).count() as u64;
-    let enough = free.map(|f| f >= to_write);
+    // A move's files on the destination's own drive are renamed into place: they need no room.
+    let source_volumes: Vec<Option<u64>> = if a.mv { checked.iter().map(|c| (svc.id)(c.as_path()).map(|(serial, _)| serial)).collect() } else { Vec::new() };
+    let renamed: u64 = rows.iter().filter(|r| matches!(r.act, Act::Copy | Act::Replace | Act::KeepBoth) && !r.dir && by_rename(a.mv, source_volumes.get(r.source).copied().flatten(), volume, r.note)).map(|r| r.size).sum();
+    let enough = free.map(|f| f >= to_write - renamed);
     let replace_rows = rows.iter().filter(|r| r.act == Act::Replace).count();
 
     let mut refusals: Vec<&str> = Vec::new();
@@ -3422,7 +3425,7 @@ fn plan(a: &PlanArgs, svc: &Services, hooks: &PlanHooks) -> core::Outcome<J> {
             ("make_dest", make_dest.into()),
             ("set_unmatched", J::Arr(set_unmatched.iter().map(|p| J::from(*p)).collect())),
             ("counts", counts),
-            ("bytes", o! { "to_write": to_write, "replaced": replaced, "online_only": online_bytes }),
+            ("bytes", o! { "to_write": to_write, "by_rename": renamed, "replaced": replaced, "online_only": online_bytes }),
             // Alternate data streams travel with a copy, but the listing does not give their sizes
             // and asking each file (FindFirstStreamW) is not cheap: not counted.
             ("streams_not_counted", true.into()),
@@ -3444,6 +3447,13 @@ fn plan(a: &PlanArgs, svc: &Services, hooks: &PlanHooks) -> core::Outcome<J> {
         return core::Outcome { result: Some(result), error: Some(f) };
     }
     core::Outcome::ok(result)
+}
+
+/// Whether a file row of a plan needs no free space: a move's file whose source is on the
+/// destination's own volume (both serials known, and the same) goes by a rename, as the window's
+/// does (`Work::try_rename`). A file kept online only is copied whatever the drive.
+pub(crate) fn by_rename(mv: bool, source_volume: Option<u64>, dest_volume: Option<u64>, note: Option<&str>) -> bool {
+    mv && note != Some("online_only") && matches!((source_volume, dest_volume), (Some(a), Some(b)) if a == b)
 }
 
 fn row_j(r: &Row) -> J {

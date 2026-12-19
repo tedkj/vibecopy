@@ -3708,6 +3708,20 @@ fn still_to_write(plan: &PlanFile, laid: &[Laid], st: &[RowState]) -> u64 {
     laid.iter().enumerate().filter(|(i, l)| !l.dir && matches!(l.ask, Ask::Copy | Ask::Replace | Ask::KeepBoth) && !finished(&st[*i])).map(|(i, _)| plan.rows[i].size).sum()
 }
 
+/// The free space a run needs: the bytes still to write, less those of a move's files on the
+/// destination's own drive, which are renamed into place and write nothing (`comp::by_rename`). A
+/// rename that cannot be done is copied instead, and stops like any copy when the disk is full.
+fn space_needed(plan: &PlanFile, laid: &[Laid], st: &[RowState]) -> u64 {
+    let moves = plan.mode == "move";
+    let volumes: Vec<Option<u64>> = plan.source_ids.iter().map(|id| id.as_deref().and_then(parse_id).map(|(serial, _)| serial)).collect();
+    laid.iter()
+        .enumerate()
+        .filter(|(i, l)| !l.dir && matches!(l.ask, Ask::Copy | Ask::Replace | Ask::KeepBoth) && !finished(&st[*i]))
+        .filter(|(i, l)| !comp::by_rename(moves, volumes.get(l.source).copied().flatten(), plan.dest_volume, plan.rows[*i].note.as_deref()))
+        .map(|(i, _)| plan.rows[i].size)
+        .sum()
+}
+
 /// `apply <plan id>`: the plan proved again and carried out, under a new run (or the run id a
 /// background copy was given).
 pub fn apply(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, hooks: Hooks) -> core::Outcome<J> {
@@ -3734,11 +3748,12 @@ fn apply_inner(svc: &Services, plan_id: &str, run_id: Option<&str>, a: &Want, ho
     // made in).
     let at = proven.make.as_ref().map_or(&proven.dest, |m| &m.base);
     let r = reach(svc, &at.checked).map_err(|r| walk_refusal("destination", &plan.dest, r))?;
-    let free = crate::copy::free_space(&r.space_at(&at.checked)).ok();
+    let free = (svc.free)(&r.space_at(&at.checked)).ok();
     drop(r);
+    let need = space_needed(&plan, &laid, &st);
     match free {
-        Some(f) if f >= to_write => {}
-        Some(f) => return Err(Failure::refused("There is not enough free space at the destination for what the plan writes, so nothing was done.", "not_enough_space").with_detail(format!("{f} bytes free, {to_write} to write"))),
+        Some(f) if f >= need => {}
+        Some(f) => return Err(Failure::refused("There is not enough free space at the destination for what the plan writes, so nothing was done.", "not_enough_space").with_detail(format!("{f} bytes free, {need} to write"))),
         None => return Err(Failure::refused("The free space at the destination cannot be told, so nothing was done.", "space_unknown")),
     }
     // The copies folder made only now, once the plan has passed every check.
