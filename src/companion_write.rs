@@ -1795,10 +1795,29 @@ fn kept_may_pass(mode: &str, l: &Laid, st: &RowState) -> bool {
         && matches!(st.reason.as_deref(), Some("in_use" | "changed" | "copy_changed" | "not_verified"))
 }
 
-/// A move run that ended with originals kept, their copies in place: `partial` now, while 0.2.5
-/// ended such a run `done` (its counts still tell). Either is resumed with `--retry-failed`.
-fn kept_originals(head: &Head) -> bool {
+/// Whether any row is a move's original a retry may still let go (`kept_may_pass`).
+fn any_kept_may_pass(mode: &str, laid: &[Laid], st: &[RowState]) -> bool {
+    laid.iter().zip(st).any(|(l, s)| kept_may_pass(mode, l, s))
+}
+
+/// A move run whose counts say it kept originals, their copies in place.
+fn kept_any(head: &Head) -> bool {
     head.mode == "move" && head.counts.source_kept > 0
+}
+
+/// A move run that ended with an original kept for a reason that may pass, its copy in place:
+/// `partial` now, while 0.2.5 ended such a run `done`. Such a done run is resumed with
+/// `--retry-failed`; one whose kept originals all lack something that did not travel stays done.
+/// Its counts first (a run that kept none), then its plan and journal (for an elevated shell, the
+/// lines its key proves) say whether a row may pass; anything unreadable counts as none. This is
+/// `start resume`'s look only: resume itself judges the journal it reads once and acts on.
+fn kept_originals(svc: &Services, c: &OwnFolder, head: &Head, rec: Option<&RunRecord>) -> bool {
+    if !kept_any(head) {
+        return false;
+    }
+    let Ok((plan, laid, _)) = load_plan(svc, &head.plan) else { return false };
+    let Ok((evs, _)) = read_journal_keyed(c, &head.id, rec.map(|r| &r.key), &|_| {}) else { return false };
+    any_kept_may_pass(&plan.mode, &laid, &rebuild(laid.len(), &evs, plan.mode == "move"))
 }
 
 /// Why a copy left something of the original behind (None: everything travelled).
@@ -3343,7 +3362,9 @@ fn result_doc(h: &Head, plan: &PlanFile, laid: &[Laid], st: &[RowState], limit: 
     } else if h.mode == "move" && c.source_kept > 0 {
         // A move whose copies are all in place but whose originals are not all gone is not the
         // move that was asked for: said as the window says it (failed there), never exit 0.
-        Some(Failure::new("partial", "Every copy is in place, but some originals were kept, so the move is not complete (result.items says which and why, in each row's note). Nothing was lost. Once the reason has passed, resume with --retry-failed tries them again (not one kept because its extended attributes or streams did not travel).").with_state("originals_kept"))
+        // Resume is named only when a retry can let one of them go.
+        let retry = if any_kept_may_pass(&h.mode, laid, st) { " Once the reason has passed, resume with --retry-failed tries them again (not one kept because its extended attributes or streams did not travel)." } else { "" };
+        Some(Failure::new("partial", format!("Every copy is in place, but some originals were kept, so the move is not complete (result.items says which and why, in each row's note). Nothing was lost.{retry}")).with_state("originals_kept"))
     } else {
         None
     };
@@ -3606,7 +3627,7 @@ pub fn precheck_resume(svc: &Services, which: &str) -> Result<(String, String), 
     match trusted_state(&head, rec.as_ref()) {
         "running" | "paused" | "partial" => Ok((id, head.plan)),
         // A move 0.2.5 ended with originals kept: for --retry-failed, which resume itself checks.
-        "done" if kept_originals(&head) => Ok((id, head.plan)),
+        "done" if kept_originals(svc, &c, &head, rec.as_ref()) => Ok((id, head.plan)),
         "done" => Err(Failure::refused("That run is done: nothing is left to do.", "done")),
         s => Err(Failure::refused("That run was discarded or undone, so it is not resumed.", if s == "discarded" { "discarded" } else { "undone" })),
     }
@@ -3945,7 +3966,9 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     let mut rec = if cs::bound_shell(svc.elevated) { Some(run_record_of(svc, &id)?) } else { None };
     let state = trusted_state(&head, rec.as_ref()).to_string();
     match state.as_str() {
-        "done" if !(a.retry && kept_originals(&head)) => return Err(Failure::refused("That run is done: nothing is left to do.", "done")),
+        // A done move with originals kept goes on to its journal (read once, below), which says
+        // whether a retry can let one go.
+        "done" if !(a.retry && kept_any(&head)) => return Err(Failure::refused("That run is done: nothing is left to do.", "done")),
         "discarded" | "undone" | "partly_undone" => return Err(Failure::refused("That run was discarded or undone, so it is not resumed.", if state == "discarded" { "discarded" } else { "undone" })),
         "partial" if !a.retry => return Err(Failure::refused("That run ended with rows not done or originals kept, and nothing left to do; --retry-failed tries those again.", "partial")),
         _ => {}
@@ -3960,6 +3983,9 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     // The journal first: a source this run's move renamed or emptied away is not missed.
     let (evs, refused) = read_journal_keyed(&c, &id, rec.as_ref().map(|r| &r.key), &*svc.after_read)?;
     let st = rebuild(laid.len(), &evs, plan.mode == "move");
+    if state == "done" && !any_kept_may_pass(&plan.mode, &laid, &st) {
+        return Err(Failure::refused("That run is done: nothing is left to do.", "done"));
+    }
     let mut proven = prove(svc, &plan, &gone_sources(&plan, &st))?;
     let dest_locks = take_dest_locks(&c, &dest_keys(&plan))?;
     let _locks = Locks { _run: run_lock, _dest: dest_locks };
@@ -4023,8 +4049,10 @@ fn work(svc: &Services, c: &OwnFolder, head: &mut Head, plan: &PlanFile, laid: V
     head.updated = (svc.now_ms)();
     head.state = if w.halted.is_some() || fatal.is_some() || c2.left > 0 {
         "paused".into()
-    } else if c2.not_done > 0 || (plan.mode == "move" && c2.source_kept > 0) {
-        // A move whose originals are not all gone is not done: `--retry-failed` tries them again.
+    } else if c2.not_done > 0 || any_kept_may_pass(&plan.mode, &w.laid, &w.st) {
+        // A move with an original kept for a reason that may pass is not done: `--retry-failed`
+        // tries it again. One kept only because something of it did not travel ends done (a retry
+        // cannot help it; the result still says originals_kept).
         "partial".into()
     } else {
         "done".into()
