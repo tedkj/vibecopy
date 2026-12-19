@@ -528,10 +528,12 @@ impl Run<'_> {
             j.live.cur_done = 0;
             j.live.phase = Phase::Copying;
         }
+        // A file's folder, or a folder's own parent, made before and gone now: made again first.
+        if let Some(p) = self.parents[i] {
+            self.folder_again(p);
+        }
         if it.dir {
             self.looked.insert(i);
-        } else if let Some(p) = self.parents[i] {
-            self.folder_again(p);
         }
         let target = self.target_of(i);
         if it.dir { self.folder(i, &it, target, policy) } else { self.file(i, &it, target, policy) }
