@@ -66,6 +66,8 @@ pub const SAME_FILE: &str = "Already there: it is the same file";
 pub const COPY_CHANGED: &str = "The copy was changed since it was made, so both files were kept: the original was not removed and the copy was not replaced";
 pub const FOLDER_IN_WAY: &str = "A folder of that name is already there";
 pub const FILE_IN_WAY: &str = "A file of that name is in the way";
+/// A junction or a folder link at a folder's place: never written through.
+pub const LINK_IN_WAY: &str = "A link or junction of that name is in the way, and nothing is copied through a link";
 /// Another copy took this file's temporary name just then; Retry picks the next one.
 pub const PART_BUSY: &str = "Busy elsewhere: another copy took its temporary name just then. Retry it";
 
@@ -582,8 +584,9 @@ impl Run<'_> {
                 self.set(i, ItemState::Done(How::Merged));
                 Ok(())
             }
-            Ok(_) => {
-                self.set(i, ItemState::Failed { stage: Stage::Place, reason: FILE_IN_WAY.into() });
+            Ok(st) => {
+                let reason = if st.link { LINK_IN_WAY } else { FILE_IN_WAY };
+                self.set(i, ItemState::Failed { stage: Stage::Place, reason: reason.into() });
                 Ok(())
             }
             Err(e) if copy::is_gone(&e) => {
