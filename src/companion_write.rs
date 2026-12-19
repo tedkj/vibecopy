@@ -3514,8 +3514,9 @@ fn rows_rederived(plan: &PlanFile, own: &[PathBuf], on_server: bool) -> Result<(
             ("unreadable" | "blocked" | "unknown" | "not_checked", _, _) => true,
             ("copy", false, None) => true,
             ("keep_both", false, None) => note == Some("twin"),
-            // The file onto itself: a copy keeps both, a move skips it.
-            (_, false, Some(_)) if note == Some("same_file") => r.action == if plan.mode == "move" { "skip" } else { "keep_both" },
+            // The file onto itself: a copy keeps both, a move skips it. A move plan (or a paused run
+            // of one) saved by 0.2.5 kept both there: it still applies as it did then.
+            (_, false, Some(_)) if note == Some("same_file") => r.action == "keep_both" || (plan.mode == "move" && r.action == "skip"),
             (_, false, Some(_)) if note == Some("twin") => r.action == "keep_both",
             (a, false, Some(there)) => {
                 let want = match crate::conflict::decide(policy, answer, Meta { size: r.size, mtime: r.mtime }, *there) {
