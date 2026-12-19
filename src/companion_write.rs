@@ -3614,8 +3614,8 @@ pub fn precheck_apply(svc: &Services, plan_id: &str, mv: bool) -> Result<(), Fai
 }
 
 /// `start resume`'s look: the run (by its id, or the plan's mark) there, resumable, not worked on
-/// now; its id and its plan's.
-pub fn precheck_resume(svc: &Services, which: &str) -> Result<(String, String), Failure> {
+/// now; its id and its plan's. A done run only with `--retry-failed` (`retry`), as resume takes it.
+pub fn precheck_resume(svc: &Services, which: &str, retry: bool) -> Result<(String, String), Failure> {
     let id = if comp::is_plan_id(which) { run_of_plan(svc, which)? } else { which.to_string() };
     let c = copies(svc, false).map_err(|f| if f.code == "not_found" { Failure::new("not_found", "There is no such copy run (history lists them).").with_value(OsStr::new(which)) } else { f })?;
     let head = read_head(&c, &id)?;
@@ -3626,8 +3626,8 @@ pub fn precheck_resume(svc: &Services, which: &str) -> Result<(String, String), 
     }
     match trusted_state(&head, rec.as_ref()) {
         "running" | "paused" | "partial" => Ok((id, head.plan)),
-        // A move 0.2.5 ended with originals kept: for --retry-failed, which resume itself checks.
-        "done" if kept_originals(svc, &c, &head, rec.as_ref()) => Ok((id, head.plan)),
+        // A move 0.2.5 ended with originals kept: only for --retry-failed, as resume itself.
+        "done" if retry && kept_originals(svc, &c, &head, rec.as_ref()) => Ok((id, head.plan)),
         "done" => Err(Failure::refused("That run is done: nothing is left to do.", "done")),
         s => Err(Failure::refused("That run was discarded or undone, so it is not resumed.", if s == "discarded" { "discarded" } else { "undone" })),
     }

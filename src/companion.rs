@@ -1486,8 +1486,8 @@ fn background_of(l: &Line, svc: &Services) -> Result<(&'static str, Option<Strin
             cw::precheck_apply(svc, plan, *mv)?;
             Ok(("apply", Some(plan.clone()), None))
         }
-        Line::Resume { which, .. } => {
-            let (run, plan) = cw::precheck_resume(svc, which)?;
+        Line::Resume { which, retry, .. } => {
+            let (run, plan) = cw::precheck_resume(svc, which, *retry)?;
             Ok(("resume", Some(plan), Some(run)))
         }
         // A plan judges its own paths as it starts (in the background copy).
