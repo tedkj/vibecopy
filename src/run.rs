@@ -935,11 +935,20 @@ impl Run<'_> {
                         // is another copy's, made between `tmp_name`'s look and this create (two
                         // guests count their ids alike), and is left as it is.
                         let theirs = !resume && copy::exists_error(&e);
-                        if !theirs {
-                            let _ = self.disk.remove_file(&tl);
-                        }
+                        // This copy's own part goes. One that cannot be removed now (its drive
+                        // or share dropped mid-file) stays the item's part: the next run goes on
+                        // with it or starts it over, and Cancel removes it, so it is never left
+                        // behind under a name nothing knows. Gone already only when its folder
+                        // answers and says so.
+                        let left = !theirs
+                            && match self.disk.remove_file(&tl) {
+                                Ok(()) => false,
+                                Err(e) => !(copy::is_gone(&e) && self.disk.stat(&long(&dir)).is_ok()),
+                            };
                         self.update(i, |x| {
-                            x.tmp = None;
+                            if !left {
+                                x.tmp = None;
+                            }
                             x.part = 0;
                         });
                         if let Some(why) = self.halt_for(&e, it.path()) {
