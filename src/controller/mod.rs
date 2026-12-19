@@ -184,6 +184,17 @@ struct SaveNext {
 /// `int`.
 pub const GUEST_IDS: u64 = 1_000_000_000;
 
+/// Where a portable copy's job ids start: above any an installed copy's queue reaches and below
+/// the guests', at a place of its own by its data folder. An installed window and a portable one
+/// each own a queue on the same PC, and both may write into one folder: counted alike from 1,
+/// one's restored job could take the other's paused part (`.vibecopy-<id>-<n>.part`) for its own.
+pub const PORTABLE_IDS: u64 = 100_000_000;
+
+/// The first job id of the queue's owner: 1 for an installed copy, a portable copy's own start.
+pub fn first_id(mode: &crate::portable::Mode, local: &Path) -> u64 {
+    if mode.portable() { PORTABLE_IDS + crate::instance::folder_hash(local) % 800_000 * 1_000 } else { 1 }
+}
+
 /// How long a start waits for a queue lock that a program not known to be VibeCopy holds,
 /// before it runs as a guest.
 const QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -323,13 +334,14 @@ impl App {
                 }
             })
         };
+        let first = if guest.is_some() { GUEST_IDS } else { first_id(&env.mode, &env.local) };
         let app = Rc::new_cyclic(|me| App {
             ui,
             env,
             me: me.clone(),
             prefs,
             entries: RefCell::default(),
-            next_id: Cell::new(if guest.is_some() { GUEST_IDS } else { 1 }),
+            next_id: Cell::new(first),
             saver,
             saving,
             save_thread: RefCell::new(Some(save_thread)),

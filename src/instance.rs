@@ -40,6 +40,11 @@ pub fn name_for(mode: &crate::portable::Mode, local: &Path) -> String {
     if !mode.portable() {
         return NAME.to_string();
     }
+    format!("{NAME}.portable.{:016x}", folder_hash(local))
+}
+
+/// FNV-1a of a data folder's path, any case: what tells one portable copy from another.
+pub fn folder_hash(local: &Path) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for u in local.to_string_lossy().to_lowercase().encode_utf16() {
         for b in u.to_le_bytes() {
@@ -47,7 +52,7 @@ pub fn name_for(mode: &crate::portable::Mode, local: &Path) -> String {
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
     }
-    format!("{NAME}.portable.{h:016x}")
+    h
 }
 
 pub struct Instance {
