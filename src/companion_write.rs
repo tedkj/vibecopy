@@ -1627,6 +1627,13 @@ impl Log {
     }
 }
 
+/// The number of a run's next attempt: past every journal there is. An undo or discard that was cut
+/// short made its journals without the run's record counting them, and a journal is only made new.
+fn next_attempt(c: &OwnFolder, head: &Head) -> Result<u32, Failure> {
+    let made = journal_names(c, &head.id)?.last().map_or(0, |(n, _)| *n);
+    Ok(head.attempts.max(made) + 1)
+}
+
 // ---------- locks ----------
 
 /// The locks a run holds while it works: its own, and one per destination folder it writes into.
@@ -4057,7 +4064,7 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     // The plan's mark names this run (a kill between the head and the mark left none: made now).
     claim_plan(&plans_folder, &plan, &id)?;
     let mut prior = Prior::of(&evs, refused);
-    head.attempts += 1;
+    head.attempts = next_attempt(&c, &head)?;
     head.state = "running".into();
     head.owner = Some(me());
     head.updated = (svc.now_ms)();
@@ -4259,7 +4266,7 @@ pub fn discard(svc: &Services, id: &str) -> core::Outcome<J> {
             "done" => return Err(Failure::refused("That run is done: there is nothing to discard (undo takes a copy run back).", "done")),
             _ => return Err(Failure::refused("That run was discarded or undone already.", if state == "discarded" { "discarded" } else { "undone" })),
         }
-        let attempt = head.attempts + 1;
+        let attempt = next_attempt(&c, &head)?;
         // A destination never made whole: no row wrote there, so no temporary file can be there.
         let (laid, st, cleaned) = match &o.proven {
             Some(p) => clean_only(svc, &c, &head, &plan, o.laid, o.st, p, attempt, o.prior, o.key)?,
@@ -4340,7 +4347,7 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
             return Err(Failure::refused(msg, why));
         }
         let dest_locks = take_dest_locks(&c, &dest_keys(&plan))?;
-        let attempt = head.attempts + 1;
+        let attempt = next_attempt(&c, &head)?;
         // A destination never made whole: no row wrote there; only its folders made go.
         let (laid, mut st, cleaned) = match &o.proven {
             Some(p) => clean_only(svc, &c, &head, &plan, o.laid, o.st, p, attempt + 1, o.prior, o.key)?,
