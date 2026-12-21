@@ -136,10 +136,11 @@ two separate queues: neither sees, pauses or resumes the other's. The window's o
 (`VibeCopy.exe --to <folder> <files>`, used by Send To) still queues and starts a job in the window
 at once with the rule last picked there; scripts and agents use `plan` and `apply`. A window
 started with Run as administrator while UAC is on is the exception: a request another start hands
-it opens the New job dialog and waits for Start, and its saved queue comes back paused, so nothing
-a program without admin rights could have left in the profile runs there without a click. With UAC
-off, or as the built-in Administrator, every program of the account has the same rights, and the
-window works as a normal one.
+it opens the New job dialog and waits for Start, one at a time (a `--to` request that comes
+while a dialog is open is left out: the window says so, and it has to be sent again). Its saved
+queue comes back paused. So nothing a program without admin rights could have left in the profile
+runs there without a click. With UAC off, or as the built-in Administrator, every program of the
+account has the same rights, and the window works as a normal one.
 
 A background run (`start`) leaves the terminal's job when the job allows it, so it keeps running
 after the terminal closes. `stop <run>` ends it, and a copy it stops waits paused for `resume`. With `--out <file> --overwrite`, the old file is
