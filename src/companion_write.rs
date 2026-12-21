@@ -2507,7 +2507,15 @@ impl Work<'_, '_> {
             if self.plan.mode == "move" && !self.st[i].gone() {
                 return self.finish_move(i, &p, None, p.missing);
             }
-            return Ok(Out::Done(if row.action == "replace" { "replaced" } else { "copied" }));
+            let what = if row.action == "replace" { "replaced" } else { "copied" };
+            // What of the original did not travel, as the first attempt says it (a line without
+            // the word stays plainly done: a copy keeps its original).
+            if self.plan.mode != "move"
+                && let Some(note) = p.missing
+            {
+                return Ok(Out::DoneNote(what, note));
+            }
+            return Ok(Out::Done(what));
         }
         // The source, as itself.
         let (sfolder, sname) = match self.source_folder(i) {
