@@ -110,6 +110,10 @@ struct Run<'a> {
 /// Run `job` until it is finished, paused, cancelled, stopped or waiting for answers.
 pub fn run(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note) + Sync)) -> End {
     let end = run_job(job, disk, ctl, note);
+    // Whenever the cancel came, also while the sources were still looked at.
+    if end == End::Cancelled {
+        discard_parts(job, disk);
+    }
     // The run ended (a crash never gets here): the queue saved from now on is what the job
     // holds, so the next run goes by the usual rules, as it would after a clean quit and a
     // restart.
@@ -427,7 +431,6 @@ enum Place {
 impl Run<'_> {
     fn braked(&self) -> Option<End> {
         if self.ctl.cancelled() {
-            discard_parts(self.job, self.disk);
             return Some(End::Cancelled);
         }
         if self.ctl.paused() {
@@ -439,10 +442,7 @@ impl Run<'_> {
     fn stopped(&self, s: Stop) -> End {
         match s {
             Stop::Paused => End::Paused,
-            Stop::Cancelled => {
-                discard_parts(self.job, self.disk);
-                End::Cancelled
-            }
+            Stop::Cancelled => End::Cancelled,
             Stop::Halt(why) => End::Stopped(why),
         }
     }
