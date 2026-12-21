@@ -1218,6 +1218,9 @@ pub(crate) enum Ev {
     /// and moves with that rename, on NTFS and shares it is `id`. None on a line written before
     /// `at` was kept: such a line is then judged by `id`, so on a stick its copy is never taken
     /// for proved (undo leaves it, a move keeps its original).
+    /// `missing`: what of the original did not travel (`ea_not_copied`, `streams_not_copied`), so
+    /// a move resumed after a kill keeps its original as this attempt would have. None: everything
+    /// travelled, or a line written before it was kept (a resume then looks again).
     #[serde(rename = "p")]
     Placed {
         row: u32,
@@ -1229,6 +1232,8 @@ pub(crate) enum Ev {
         src: Option<SrcStamp>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        missing: Option<String>,
     },
     /// A folder is about to be made.
     #[serde(rename = "m")]
@@ -1336,6 +1341,8 @@ pub(crate) struct PlacedRec {
     pub src: Option<SrcStamp>,
     /// The identity after the rename into place (`Ev::Placed::at`).
     pub at: Option<String>,
+    /// What of the original did not travel (`Ev::Placed::missing`).
+    pub missing: Missing,
 }
 
 impl PlacedRec {
@@ -1388,8 +1395,8 @@ impl Ev {
                     st.temp = None;
                 }
             }
-            Ev::Placed { id, size, mtime, replaced, src, at, .. } => {
-                st.placed = Some(PlacedRec { id: id.clone(), size: *size, mtime: *mtime, replaced: *replaced, src: src.clone(), at: at.clone() });
+            Ev::Placed { id, size, mtime, replaced, src, at, missing, .. } => {
+                st.placed = Some(PlacedRec { id: id.clone(), size: *size, mtime: *mtime, replaced: *replaced, src: src.clone(), at: at.clone(), missing: missing.as_deref().and_then(missing_note) });
                 st.temp = None;
             }
             Ev::Mkdir { .. } => st.mkdir = true,
@@ -1513,7 +1520,7 @@ fn line_ok(run: &str, e: &Ev) -> bool {
     match e {
         Ev::Temp { name, .. } | Ev::Gone { name, .. } => temp_ok(run, name),
         Ev::Made { name, id, .. } => temp_ok(run, name) && parse_id(id).is_some(),
-        Ev::Placed { id, src, at, .. } => parse_id(id).is_some() && src.as_ref().is_none_or(|s| parse_id(&s.id).is_some()) && at.as_deref().is_none_or(|a| parse_id(a).is_some()),
+        Ev::Placed { id, src, at, missing, .. } => parse_id(id).is_some() && src.as_ref().is_none_or(|s| parse_id(&s.id).is_some()) && at.as_deref().is_none_or(|a| parse_id(a).is_some()) && missing.as_deref().is_none_or(|m| missing_note(m).is_some()),
         Ev::Dir { id, .. } => parse_id(id).is_some(),
         Ev::Renamed { id, .. } | Ev::DestDir { id, .. } => id.as_deref().is_none_or(|i| parse_id(i).is_some()),
         _ => true,
@@ -1830,6 +1837,31 @@ fn done_plan_gone() -> Failure {
 
 /// Why a copy left something of the original behind (None: everything travelled).
 type Missing = Option<&'static str>;
+
+/// A placed line's `missing` as one of the notes a copy gives; anything else is no line of ours.
+fn missing_note(m: &str) -> Missing {
+    ["ea_not_copied", "streams_not_copied"].into_iter().find(|n| *n == m)
+}
+
+/// What of the original's extended attributes and named streams the copy lacks, looked at on the
+/// two open files: `ea_not_copied` when the copy's extended attributes are not the original's size
+/// (as `copy_eas` checks them), `streams_not_copied` when a named stream of the original is not on
+/// the copy. A look that cannot be made counts as missing.
+fn extra_missing(src: HANDLE, copy: HANDLE) -> Missing {
+    let eas = match ea_size(src) {
+        Some(0) => true,
+        Some(n) => ea_size(copy) == Some(n),
+        None => false,
+    };
+    if !eas {
+        return Some("ea_not_copied");
+    }
+    let kept = match (streams(src), streams(copy)) {
+        (Ok(s), Ok(c)) => s.iter().all(|n| c.contains(n)),
+        _ => false,
+    };
+    (!kept).then_some("streams_not_copied")
+}
 
 impl Work<'_, '_> {
     fn put(&mut self, e: Ev) -> Result<(), Fatal> {
@@ -2161,7 +2193,7 @@ impl Work<'_, '_> {
                 });
                 match placed {
                     // Read at its final name: that identity is also where it is now (`at`).
-                    Some(i) => self.put(Ev::Placed { row: row as u32, id: comp::id_text(i.id.unwrap_or_default()), size: i.size, mtime: i.mtime, replaced: self.laid[row].ask == Ask::Replace, src: None, at: Some(comp::id_text(i.id.unwrap_or_default())) })?,
+                    Some(i) => self.put(Ev::Placed { row: row as u32, id: comp::id_text(i.id.unwrap_or_default()), size: i.size, mtime: i.mtime, replaced: self.laid[row].ask == Ask::Replace, src: None, at: Some(comp::id_text(i.id.unwrap_or_default())), missing: None })?,
                     None => self.put(Ev::Gone { row: row as u32, name })?,
                 }
             }
@@ -2468,10 +2500,11 @@ impl Work<'_, '_> {
         if bad_name(&l.tname) {
             return Ok(Out::NotDone("bad_name", None));
         }
-        // A copy placed by an attempt killed before its outcome: done; a move's original then goes.
+        // A copy placed by an attempt killed before its outcome: done; a move's original then goes,
+        // unless something of it did not travel.
         if let Some(p) = self.st[i].placed.clone() {
             if self.plan.mode == "move" && !self.st[i].gone() {
-                return self.finish_move(i, &p, None, None);
+                return self.finish_move(i, &p, None, p.missing);
             }
             return Ok(Out::Done(if row.action == "replace" { "replaced" } else { "copied" }));
         }
@@ -2639,8 +2672,8 @@ impl Work<'_, '_> {
         // The original as it was read, into the placed line: a move deletes it later only when it is
         // still exactly that.
         let src = si.id.map(|sid| SrcStamp { id: comp::id_text(sid), size: si.size, mtime: si.mtime, ctime: si.ctime });
-        let rec = PlacedRec { id: id.clone(), size: ti.size, mtime: ti.mtime, replaced: replace, src: src.clone(), at: at.clone() };
-        self.put(Ev::Placed { row: i as u32, id, size: ti.size, mtime: ti.mtime, replaced: replace, src, at })?;
+        let rec = PlacedRec { id: id.clone(), size: ti.size, mtime: ti.mtime, replaced: replace, src: src.clone(), at: at.clone(), missing };
+        self.put(Ev::Placed { row: i as u32, id, size: ti.size, mtime: ti.mtime, replaced: replace, src, at, missing: missing.map(str::to_string) })?;
         dev_pause("after_place");
         if self.plan.mode == "move" {
             return self.finish_move(i, &rec, Some((look, si, hashed)), missing);
@@ -2873,7 +2906,8 @@ impl Work<'_, '_> {
     /// - with verify on, an original not hashed in this attempt (a resume) is hashed again against
     ///   the copy in place, through those held handles;
     /// - its extended attributes and named streams were carried over (else `ea_not_copied`,
-    ///   `streams_not_copied`).
+    ///   `streams_not_copied`): as this attempt's copy or the placed line says, and on a resume
+    ///   whose line does not say so, looked at again on the original and the copy.
     ///
     /// Anything short of that keeps the original (`source_kept`, with the reason).
     fn finish_move(&mut self, i: usize, placed: &PlacedRec, read: Option<(OwnedHandle, Info, Option<bool>)>, missing: Missing) -> Result<Out, Fatal> {
@@ -2881,6 +2915,7 @@ impl Work<'_, '_> {
         if let Some(note) = missing {
             return Ok(Out::DoneNote("source_kept", note));
         }
+        let resumed = read.is_none();
         let row = self.plan.rows[i].clone();
         let (tdir, tname) = (self.laid[i].tdir.clone(), self.laid[i].tname.clone());
         let dfolder = match self.dest_folder(&tdir) {
@@ -2927,6 +2962,12 @@ impl Work<'_, '_> {
         let unchanged = same_stamp && reparse_ok && now.size == row.size && now.mtime == row.mtime && (want_id.is_none() || now.id == want_id);
         if !unchanged {
             return Ok(Out::DoneNote("source_kept", "changed"));
+        }
+        // A resume: a placed line without a note (every line 0.2.5 wrote, or one where everything
+        // travelled) cannot say whether the streams and extended attributes arrived; the copy in
+        // place must have the original's.
+        if resumed && let Some(note) = extra_missing(raw(&del), raw(&copy)) {
+            return Ok(Out::DoneNote("source_kept", note));
         }
         let hashed = match hashed_then {
             Some(h) => h,
