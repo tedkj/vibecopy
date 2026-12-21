@@ -2101,8 +2101,9 @@ impl Work<'_, '_> {
     /// A row an earlier attempt's journal says is in place counts as done only when its
     /// target proves it. "renamed" (a move's rename, or inside a folder renamed whole): the target
     /// holds the source's own identity (a rename keeps it), so a row without one runs again;
-    /// "placed": the target holds the recorded identity, size and modified time. A claim that
-    /// fails is dropped and the row runs again (its source, its target judged afresh).
+    /// "placed": the target holds the recorded identity (where the rename into place put it, on
+    /// FAT and exFAT not the temporary file's), size and modified time. A claim that fails is
+    /// dropped and the row runs again (its source, its target judged afresh).
     fn prove_claims(&mut self, i: usize) -> Result<(), Fatal> {
         if finished(&self.st[i]) {
             return Ok(());
@@ -2118,7 +2119,7 @@ impl Work<'_, '_> {
         if let Some(p) = self.st[i].placed.clone() {
             // A copy carries its source's size and modified time: the placed file must have both.
             let (size, mtime) = (self.plan.rows[i].size, self.plan.rows[i].mtime);
-            let proved = p.size == size && p.mtime == mtime && self.target_holds(i, &|t| !t.is_dir() && comp::id_text(t.id.unwrap_or_default()) == p.id && t.size == p.size && t.mtime == p.mtime)?;
+            let proved = p.size == size && p.mtime == mtime && self.target_holds(i, &|t| !t.is_dir() && comp::id_text(t.id.unwrap_or_default()) == p.now_id() && t.size == p.size && t.mtime == p.mtime)?;
             if !proved {
                 self.st[i].placed = None;
             }
