@@ -268,7 +268,7 @@ const STOP: core::Cmd = core::Cmd {
 
 const RUNS: core::Cmd = core::Cmd {
     purpose: "List the background plans, applies and resumes, newest first.",
-    result: "summary, runs [ { id, file, state, stale, quiet_ms, command, plan, copy_run, progress { rows_done, rows_total, bytes_done, bytes_total, current }, summary } ], runs_total, skipped (run files that could not be read), more. A run whose process is gone is marked interrupted as it is listed. Run files go 30 days after they were made.",
+    result: "summary, runs [ { id, file, state, stale, quiet_ms, command, plan, copy_run, progress { rows_done, rows_total, bytes_done, bytes_total, current }, summary } ], runs_total, cut (true when the runs folder held more entries than one listing reads: runs_total is then only the runs among those read, at least that many), skipped (run files that could not be read), more. A run whose process is gone is marked interrupted as it is listed. Run files go 30 days after they were made.",
     ..core::RUNS
 };
 
@@ -1834,10 +1834,34 @@ fn runs_cmd(limit: usize, call: &Call, svc: &Services) -> core::Outcome<J> {
     match listing {
         Ok(l) => {
             let going = l.rows.iter().filter(|r| matches!(r.get("state").and_then(J::as_str), Some("waiting" | "running")) && r.get("stale") == Some(&J::Bool(false))).count();
-            core::Outcome::ok(core::runs_result(&APP, l.total, l.skipped, going, l.more, l.rows))
+            core::Outcome::ok(runs_result(l, going))
         }
         Err(f) => core::Outcome::fail(f),
     }
+}
+
+/// `runs`' result from the listing: the family's, with `cut` beside `runs_total`. A listing that
+/// was cut (the runs folder held more entries than one listing reads) saw only some of the runs:
+/// its total is at least that many and the runs it did not read may be newer, so its summary
+/// claims neither "no runs", nor an exact count, nor "the newest".
+fn runs_result(l: runs::Listing<J>, going: usize) -> J {
+    let (counted, listed) = (l.total.saturating_sub(l.skipped), l.rows.len());
+    let summary = if l.cut {
+        let t = APP.title;
+        let skipped = match l.skipped {
+            0 => String::new(),
+            1 => format!(", 1 file skipped (not a {t} run file)"),
+            k => format!(", {k} files skipped (not {t} run files)"),
+        };
+        match (counted, listed) {
+            (0, _) if l.skipped == 0 => "The runs folder holds more entries than one listing reads, and none of those read is a run.".to_string(),
+            (_, 0) => format!("No runs listed{skipped}; the runs folder holds more entries than one listing reads."),
+            (n, k) => format!("At least {n} run{}; the runs folder holds more entries than one listing reads, so the {k} listed may not be the newest, {going} of them going on{skipped}.", if n == 1 { "" } else { "s" }),
+        }
+    } else {
+        core::runs_summary(&APP, l.total, l.skipped, listed, going)
+    };
+    J::result(summary, vec![("runs", J::Arr(l.rows)), ("runs_total", J::from(counted)), ("cut", J::from(l.cut)), ("more", J::from(l.more)), ("skipped", J::from(l.skipped))])
 }
 
 // ---------- --exclude ----------
