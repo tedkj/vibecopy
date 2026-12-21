@@ -2812,7 +2812,7 @@ fn handle_attrs(h: windows_sys::Win32::Foundation::HANDLE) -> Option<u32> {
 /// The data folder's `plans`, made and held: each step from the drive down looked at as itself
 /// (the judge's look: a link anywhere refuses, the data folder itself included), a missing step
 /// made one at a time and looked at again (whatever took the name meanwhile is judged as it is),
-/// then `plans` opened as itself (FILE_FLAG_OPEN_REPARSE_POINT; a reparse point refuses) and held,
+/// then `plans` opened as itself (FILE_FLAG_OPEN_REPARSE_POINT; a link refuses) and held,
 /// and where Windows says the held folder is compared with the path walked (a folder above it
 /// swapped for a junction after its look shows there).
 pub fn hold_plans(svc: &Services, places: &dyn Places) -> Result<Held, PlansRefused> {
@@ -2851,9 +2851,9 @@ pub fn hold_plans(svc: &Services, places: &dyn Places) -> Result<Held, PlansRefu
         return Err(PlansRefused::Io(core::os_words(&std::io::Error::last_os_error())));
     }
     let mut held = Held { h, at: PathBuf::new() };
-    match handle_attrs(h) {
-        Some(a) if a & FILE_ATTRIBUTE_REPARSE_POINT != 0 => return Err(PlansRefused::Link),
-        Some(a) if a & FILE_ATTRIBUTE_DIRECTORY != 0 => {}
+    match cw::info(h) {
+        Ok(i) if i.is_link() => return Err(PlansRefused::Link),
+        Ok(i) if i.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 => {}
         _ => return Err(PlansRefused::Io("not a folder".into())),
     }
     let mut buf = vec![0u16; 32 * 1024];

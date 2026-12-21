@@ -260,15 +260,14 @@ pub fn make_data_root(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Whether `<dir>\VibeCopy-data`, or one of the folders the app uses right inside it (`config`,
-/// `local`, and the window's `local\inbox`), is a link (a junction or a symbolic link). The
+/// `local`, and the window's `local\inbox`), is a link (a junction or a symbolic link; a folder
+/// OneDrive or another cloud client keeps has a reparse point too, but is an ordinary folder). The
 /// shared folder checks take no link from the data folder down, but the first sits above it,
 /// where they go through a junction to a local disk (a profile moved by one works), and the
 /// window reads and writes its settings and its inbox by plain path: so the window and the
 /// command line refuse such a link themselves, or anyone holding the stick could send their
 /// reads, writes and clean-ups into another folder.
 pub fn data_root_is_link(dir: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let data = dir.join(DATA);
-    [data.clone(), data.join("config"), data.join("local"), data.join("local").join("inbox")].iter().any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0))
+    [data.clone(), data.join("config"), data.join("local"), data.join("local").join("inbox")].iter().any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
 }

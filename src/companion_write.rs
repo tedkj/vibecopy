@@ -267,7 +267,7 @@ pub(crate) struct Info {
 }
 
 impl Info {
-    fn is_link(&self) -> bool {
+    pub(crate) fn is_link(&self) -> bool {
         self.attrs & A_REPARSE != 0 && self.tag & SURROGATE != 0
     }
     fn is_dir(&self) -> bool {
