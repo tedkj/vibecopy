@@ -4038,7 +4038,7 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
         "partial" if !a.retry => return Err(Failure::refused("That run ended with rows not done or originals kept, and nothing left to do; --retry-failed tries those again.", "partial")),
         _ => {}
     }
-    let (plan, laid, plans_folder, sha) = load_plan_hashed(svc, &head.plan).map_err(|f| if state == "done" { done_plan_gone() } else if f.code == "not_found" || f.state == Some("expired") { Failure::refused("The run's plan is gone or older than 30 days, so the run cannot be resumed (discard ends it).", "plan_gone") } else { f })?;
+    let (plan, laid, plans_folder, sha) = load_plan_hashed(svc, &head.plan).map_err(|f| if state == "done" { done_plan_gone() } else if f.code == "not_found" || f.state == Some("expired") { Failure::refused("The run's plan is gone or older than 30 days, so the run cannot be resumed.", "plan_gone") } else { f })?;
     if let Some(r) = &rec {
         same_plan_bytes(r, sha.as_deref())?;
     }
@@ -4563,14 +4563,18 @@ pub fn history(svc: &Services, id: Option<&str>, limit: usize) -> core::Outcome<
 }
 
 /// The copies folder's old records go (heads, journals) once a run has ended, KEEP_DAYS after
-/// they were last written; a live run's never (its lock).
+/// they were last written; a live run's never (its lock). A partial run too: its plan is long past
+/// its 30 days by then, so nothing can carry it on.
 pub(crate) fn prune(svc: &Services) {
     if let Ok(c) = copies(svc, false) {
+        // Each run judged once: its record may go before its journals, which then still go with it.
+        let judged = std::cell::RefCell::new(std::collections::HashMap::new());
         let ended = |n: &OsStr| {
             let Some(n) = n.to_str() else { return false };
             let Some(id) = n.get(..20).filter(|i| is_run_id(i)) else { return false };
             let rest = &n[20..];
-            (rest == ".json" || rest.strip_prefix(".log").is_some_and(|k| k.parse::<u32>().is_ok())) && !live(&c, id) && read_head(&c, id).is_ok_and(|h| matches!(h.state.as_str(), "done" | "discarded" | "undone" | "partly_undone"))
+            (rest == ".json" || rest.strip_prefix(".log").is_some_and(|k| k.parse::<u32>().is_ok()))
+                && *judged.borrow_mut().entry(id.to_string()).or_insert_with(|| !live(&c, id) && read_head(&c, id).is_ok_and(|h| matches!(h.state.as_str(), "done" | "partial" | "discarded" | "undone" | "partly_undone")))
         };
         let _ = c.prune(&ended, Duration::from_secs(KEEP_DAYS * 86_400));
     }
