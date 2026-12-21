@@ -421,6 +421,9 @@ pub fn file_system(dir: &Path) -> Option<String> {
     Some(String::from_utf16_lossy(&name[..end]))
 }
 
+/// The most one file can hold on a FAT or FAT32 drive: 4 GB less one byte.
+pub const FAT_FILE_MAX: u64 = u32::MAX as u64;
+
 /// Free bytes for this user on the volume of `dir` (an existing folder).
 pub fn free_space(dir: &Path) -> io::Result<u64> {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;

@@ -68,6 +68,8 @@ pub const FOLDER_IN_WAY: &str = "A folder of that name is already there";
 pub const FILE_IN_WAY: &str = "A file of that name is in the way";
 /// A junction or a folder link at a folder's place: never written through.
 pub const LINK_IN_WAY: &str = "A link or junction of that name is in the way, and nothing is copied through a link";
+/// A file of 4 GB or more onto a FAT32 drive.
+pub const TOO_BIG_FOR_FAT32: &str = "A FAT32 drive cannot hold a file of 4 GB or more";
 /// Another copy took this file's temporary name just then; Retry picks the next one.
 pub const PART_BUSY: &str = "Busy elsewhere: another copy took its temporary name just then. Retry it";
 
@@ -990,10 +992,15 @@ impl Run<'_> {
                             }
                             x.part = 0;
                         });
-                        if let Some(why) = self.halt_for(&e, it.path()) {
+                        // Windows answers "disk full" when a file is too big for a FAT32 drive, however
+                        // much room it has: freeing space never helps, and the files after it still fit.
+                        let too_big = copy::is_disk_full(&e) && src_now.size > copy::FAT_FILE_MAX && self.disk.fat_with_room(&long(&dir), src_now.size);
+                        if !too_big && let Some(why) = self.halt_for(&e, it.path()) {
                             return Err(Stop::Halt(why));
                         }
-                        let reason = if theirs {
+                        let reason = if too_big {
+                            TOO_BIG_FOR_FAT32.to_string()
+                        } else if theirs {
                             PART_BUSY.to_string()
                         } else if copy::is_gone(&e) && self.disk.stat(&sl).is_err() {
                             "Not found (moved or deleted since it was picked)".to_string()

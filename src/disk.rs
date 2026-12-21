@@ -41,6 +41,10 @@ pub trait Disk: Send + Sync {
     fn copy_dir_attributes(&self, src: &Path, dst: &Path);
     /// Two paths name one file (by volume and file id): a share under two names, a hard link.
     fn same_file(&self, a: &Path, b: &Path) -> bool;
+    /// `dir` is on a FAT or FAT32 drive with `size` bytes free.
+    fn fat_with_room(&self, dir: &Path, size: u64) -> bool {
+        copy::file_system(dir).is_some_and(|n| n.eq_ignore_ascii_case("FAT32") || n.eq_ignore_ascii_case("FAT")) && copy::free_space(dir).is_ok_and(|f| f >= size)
+    }
 }
 
 /// The disk itself.
@@ -171,6 +175,8 @@ pub enum Fault {
     /// Looking at this file inside this folder fails as with its drive pulled out
     /// (ERROR_NOT_READY), while the rest of the disk answers.
     Away(std::path::PathBuf),
+    /// This folder is on a FAT32 drive with room.
+    Fat32,
 }
 
 /// The real disk with failures injected by name (a file or folder name, case-blind).
@@ -397,6 +403,9 @@ impl Disk for Faulty {
     }
     fn same_file(&self, a: &Path, b: &Path) -> bool {
         Real.same_file(a, b)
+    }
+    fn fat_with_room(&self, dir: &Path, size: u64) -> bool {
+        self.faults(dir).iter().any(|f| matches!(f, Fault::Fat32)) || Real.fat_with_room(dir, size)
     }
 }
 
