@@ -203,10 +203,10 @@ thread_local! {
 }
 
 fn run_job(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note) + Sync)) -> End {
-    let (id, sources, dest, mode, verify, scanned, restored) = {
+    let (id, sources, dest, mode, verify, scanned, preview, restored) = {
         let j = job.lock().unwrap();
         // A count from the New job dialog (`Job::preview`) is walked again, as a job with none.
-        (j.id, j.sources.clone(), j.dest.clone(), j.mode, j.verify, j.scanned && !j.preview, j.restored)
+        (j.id, j.sources.clone(), j.dest.clone(), j.mode, j.verify, j.scanned && !j.preview, j.preview, j.restored)
     };
     // Never into itself: a folder copied into its own subfolder would copy its copies. It looks at
     // every source (on a share that takes seconds): the window shows Counting meanwhile.
@@ -220,6 +220,15 @@ fn run_job(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note
     }
     if !scanned {
         set_live(job, |l| l.phase = Phase::Counting);
+        // A job that waited for its turn, a source's drive gone meanwhile: it keeps the dialog's
+        // list and waits for the drive, instead of a list of failures.
+        if preview {
+            for s in sources.iter().take_while(|_| !ctl.stopping()) {
+                if let Some(why) = disk.stat(&long(s)).err().and_then(|e| source_gone(disk, &e, s)) {
+                    return End::Stopped(why);
+                }
+            }
+        }
         let found = |f: u64, b: u64| {
             let mut j = job.lock().unwrap();
             j.live.found_files = f;
@@ -339,6 +348,12 @@ fn rewalk(job: &Mutex<Job>, disk: &dyn Disk, ctl: &Control, note: &(dyn Fn(Note)
         note(Note::Walked);
     }
     true
+}
+
+/// A look at `src` failed with `e` because its drive or share is gone: the words, else None.
+fn source_gone(disk: &dyn Disk, e: &std::io::Error, src: &Path) -> Option<String> {
+    let root = paths::root_of(src);
+    (copy::is_drive_gone(e) || (copy::is_gone(e) && disk.stat(&long(&root)).is_err())).then(|| format!("{} went away. Connect it again, then resume.", paths::shown(&root)))
 }
 
 fn set_live(job: &Mutex<Job>, f: impl FnOnce(&mut crate::job::Live)) {
@@ -595,10 +610,7 @@ impl Run<'_> {
         if self.disk.stat(&long(&self.dest)).is_err() {
             return Some(format!("{} is not there any more. Connect it again, then resume.", paths::shown(&self.dest)));
         }
-        if copy::is_drive_gone(e) || (copy::is_gone(e) && self.disk.stat(&long(&paths::root_of(src))).is_err()) {
-            return Some(format!("{} went away. Connect it again, then resume.", paths::shown(&paths::root_of(src))));
-        }
-        None
+        source_gone(self.disk, e, src)
     }
 
     fn folder(&mut self, i: usize, it: &crate::job::Item, target: PathBuf, _policy: conflict::Policy) -> Result<(), Stop> {
