@@ -429,7 +429,7 @@ fn reopen(h: HANDLE, access: u32, share: u32, flags: u32) -> std::io::Result<std
 
 /// The open file's named data streams (the main one left out): each one's name as Windows gives it
 /// (`:name:$DATA`) and its size in bytes.
-fn streams(h: HANDLE) -> std::io::Result<Vec<(Vec<u16>, i64)>> {
+pub(crate) fn streams(h: HANDLE) -> std::io::Result<Vec<(Vec<u16>, i64)>> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_STREAM_INFO, FileStreamInfo, GetFileInformationByHandleEx};
     let mut buf = vec![0u64; 8 * 1024];
     loop {

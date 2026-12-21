@@ -14,7 +14,9 @@ so an app crash or cancel never leaves half a file under the real name, and a fa
 keeps the old file.
 Each copy's size and modified time are compared with its original. Turn on Verify and every copy
 is also read back from the drive and compared with its original (SHA-256). A move deletes an
-original only once its copy is in place and checked.
+original only once its copy is in place and checked, and keeps it when the destination cannot hold
+extra data stored with the file (alternate data streams; the Mark of the Web that downloads carry
+does not count in the window).
 
 It is written in Rust with a native Slint interface, with no browser engine inside, and uses
 about 7 MB of memory when idle.

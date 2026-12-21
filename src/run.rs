@@ -66,6 +66,8 @@ pub const SAME_FILE: &str = "Already there: it is the same file";
 pub const COPY_CHANGED: &str = "The copy was changed since it was made, so both files were kept: the original was not removed and the copy was not replaced";
 pub const FOLDER_IN_WAY: &str = "A folder of that name is already there";
 pub const FILE_IN_WAY: &str = "A file of that name is in the way";
+/// A move onto a drive or share that keeps no alternate data streams.
+pub const STREAMS_MISSING: &str = "Copied, but extra data stored with the file (alternate data streams) is not on the copy, so the original was kept";
 /// A junction or a folder link at a folder's place: never written through.
 pub const LINK_IN_WAY: &str = "A link or junction of that name is in the way, and nothing is copied through a link";
 /// A file of 4 GB or more onto a FAT32 drive.
@@ -384,6 +386,21 @@ pub fn src_of(j: &Job, parents: &[Option<usize>], i: usize) -> PathBuf {
         Some(p) => src_of(j, parents, p).join(it.rel.file_name().unwrap_or_default()),
         None => it.rel.clone(),
     }
+}
+
+/// Whether one of the original's named streams is not on its copy (by name and size, read as the
+/// command line reads them); a look that cannot be made counts as one missing. The Mark of the Web
+/// does not count: it only says where the file came from, and most downloads carry it.
+fn stream_missing(original: &Path, copy: &Path) -> bool {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    let named = |p: &Path| {
+        // FILE_READ_ATTRIBUTES, shared with every other use of the file.
+        let f = std::fs::OpenOptions::new().access_mode(0x80).share_mode(7).open(p)?;
+        crate::companion_write::streams(f.as_raw_handle() as _)
+    };
+    let Ok(mut kept) = named(original) else { return true };
+    kept.retain(|(name, _)| !String::from_utf16_lossy(name).eq_ignore_ascii_case(":Zone.Identifier:$DATA"));
+    !kept.is_empty() && !named(copy).is_ok_and(|c| kept.iter().all(|s| c.contains(s)))
 }
 
 /// Where a place goes.
@@ -1258,6 +1275,10 @@ impl Run<'_> {
                 x.made = None;
                 x.state = ItemState::Skipped(SAME_FILE.into());
             });
+            return Ok(());
+        }
+        if stream_missing(sl, placed) {
+            self.set(i, ItemState::Failed { stage: Stage::RemoveSource, reason: STREAMS_MISSING.into() });
             return Ok(());
         }
         set_live(self.job, |l| l.phase = Phase::Removing);
