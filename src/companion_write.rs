@@ -427,8 +427,9 @@ fn reopen(h: HANDLE, access: u32, share: u32, flags: u32) -> std::io::Result<std
     Ok(unsafe { std::fs::File::from_raw_handle(n as _) })
 }
 
-/// The open file's named data streams (`:name:$DATA`, the main one left out), with their sizes.
-fn streams(h: HANDLE) -> std::io::Result<Vec<Vec<u16>>> {
+/// The open file's named data streams (the main one left out): each one's name as Windows gives it
+/// (`:name:$DATA`) and its size in bytes.
+fn streams(h: HANDLE) -> std::io::Result<Vec<(Vec<u16>, i64)>> {
     use windows_sys::Win32::Storage::FileSystem::{FILE_STREAM_INFO, FileStreamInfo, GetFileInformationByHandleEx};
     let mut buf = vec![0u64; 8 * 1024];
     loop {
@@ -456,7 +457,7 @@ fn streams(h: HANDLE) -> std::io::Result<Vec<Vec<u16>>> {
         let name = unsafe { std::slice::from_raw_parts(base.add(at + name_at) as *const u16, e.StreamNameLength as usize / 2) }.to_vec();
         let text = String::from_utf16_lossy(&name);
         if e.StreamNameLength > 0 && text != "::$DATA" && text.ends_with(":$DATA") {
-            out.push(name);
+            out.push((name, e.StreamSize));
         }
         if e.NextEntryOffset == 0 {
             break;
@@ -1846,7 +1847,8 @@ fn missing_note(m: &str) -> Missing {
 /// What of the original's extended attributes and named streams the copy lacks, looked at on the
 /// two open files: `ea_not_copied` when the copy's extended attributes are not the original's size
 /// (as `copy_eas` checks them), `streams_not_copied` when a named stream of the original is not on
-/// the copy. A look that cannot be made counts as missing.
+/// the copy at the same size (a stream cut short by a stop). Names and sizes only, never the bytes:
+/// this runs for every placed file a resume finds. A look that cannot be made counts as missing.
 fn extra_missing(src: HANDLE, copy: HANDLE) -> Missing {
     let eas = match ea_size(src) {
         Some(0) => true,
@@ -1857,6 +1859,7 @@ fn extra_missing(src: HANDLE, copy: HANDLE) -> Missing {
         return Some("ea_not_copied");
     }
     let kept = match (streams(src), streams(copy)) {
+        // Each of the original's (name, size) on the copy too.
         (Ok(s), Ok(c)) => s.iter().all(|n| c.contains(n)),
         _ => false,
     };
@@ -2828,7 +2831,7 @@ impl Work<'_, '_> {
         // each opened relative to the file's own handle (`:name:$DATA`), never by a path.
         let names = streams(raw(look)).map_err(|e| not_done_io(&e))?;
         let mut streams_kept = true;
-        for name in names {
+        for (name, _) in names {
             let s = nt_open(src.as_raw_handle() as HANDLE, &name, GENERIC_READ | SYNC, SHARE_ALL, FILE_OPEN, NON_DIRECTORY_FILE | SYNCHRONOUS).map_err(|s| not_done_io(&status_io(s)))?;
             // Shared every way: the temporary file is open with delete access, and NTFS weighs a
             // stream's open against the whole file's delete sharing.
