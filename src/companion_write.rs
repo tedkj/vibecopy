@@ -2728,11 +2728,12 @@ impl Work<'_, '_> {
     /// against writers (read-data access shared only for reading and deleting: a program that
     /// opens it for writing meanwhile is refused), compared once more, then replaced in one step
     /// (POSIX semantics where the file system has them); afterwards the held file must have lost
-    /// its name (its link count 0): else another file took the name between the check and the
-    /// rename (it was renamed away and something else put there), the row is `changed` and the
-    /// copy is taken back to `back` (its temporary name; a renamed original to its own folder and
-    /// name). Where the file system has no POSIX rename (a share, FAT), the hold is let
-    /// go and the classic replace runs: that moment is not covered.
+    /// that name (its link count went down; a file with another hard link keeps that one): else
+    /// another file took the name between the check and the rename (it was renamed away and
+    /// something else put there), the row is `changed` and the copy is taken back to `back` (its
+    /// temporary name; a renamed original to its own folder and name). Where the file system has no
+    /// POSIX rename (a share, FAT), the hold is let go and the classic replace runs: that moment is
+    /// not covered.
     fn replace_target(&self, temp: &OwnedHandle, folder: HANDLE, target: &[u16], row: &crate::companion::PlanRow, back: (HANDLE, &[u16])) -> Result<(), Out> {
         const READ_DATA: u32 = 0x1;
         let held = match nt_open(folder, target, READ_DATA | READ_ATTRS | SYNC, SHARE_READ_DELETE, FILE_OPEN, NON_DIRECTORY_FILE | OPEN_REPARSE | SYNCHRONOUS) {
@@ -2748,7 +2749,7 @@ impl Work<'_, '_> {
         }
         match replace_by(raw(temp), folder, target) {
             Ok(()) => {
-                if info(raw(&held)).is_ok_and(|now| now.links == 0) {
+                if info(raw(&held)).is_ok_and(|now| now.links < i.links) {
                     return Ok(());
                 }
                 // Another file had taken the name: the copy goes back (the caller removes a
