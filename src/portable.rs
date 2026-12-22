@@ -266,10 +266,9 @@ pub fn make_data_root(dir: &Path) -> std::io::Result<()> {
 /// where they go through a junction to a local disk (a profile moved by one works), and the
 /// window reads and writes its settings and its inbox by plain path: so the window and the
 /// command line refuse such a link themselves, or anyone holding the stick could send their
-/// reads, writes and clean-ups into another folder. A cloud client's folder passes here, so the
-/// settings and the command line's plans are saved in it; but where Windows shows this app that
-/// folder's reparse point, the shared library's `own_folder` still refuses it (`changed`), so there
-/// the queue is not saved, and a saved plan cannot be applied, until the library takes it too.
+/// reads, writes and clean-ups into another folder. A cloud client's folder passes, here and in the
+/// shared library's `own_folder`, so the settings, the queue and the plans are saved in it; the
+/// library refuses only one kept online-only.
 pub fn data_root_is_link(dir: &Path) -> bool {
     let data = dir.join(DATA);
     [data.clone(), data.join("config"), data.join("local"), data.join("local").join("inbox")].iter().any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
