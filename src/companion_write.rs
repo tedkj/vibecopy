@@ -4215,8 +4215,7 @@ struct Opened {
     plan: PlanFile,
     laid: Vec<Laid>,
     st: Vec<RowState>,
-    /// The destination proved again; None for a destination this run was to make and never made
-    /// whole (no row of it wrote anything there).
+    /// None when the run never finished making the destination, or Undo already removed it.
     proven: Option<Proven>,
     prior: Prior,
     chain: Vec<DestLevel>,
@@ -4229,7 +4228,7 @@ struct Opened {
 /// The run read for discard or undo: its lock taken, head, plan (to know the rows), journal, and
 /// the destination proved again (the sources are not needed): by the plan's identity, or for a
 /// destination this run made, by the identity its journal recorded making it with.
-fn open_run(svc: &Services, id: &str) -> Result<Opened, Failure> {
+fn open_run(svc: &Services, id: &str, for_undo: bool) -> Result<Opened, Failure> {
     let c = copies(svc, false).map_err(|f| if f.code == "not_found" { Failure::new("not_found", "There is no such copy run (history lists them).").with_value(OsStr::new(id)) } else { f })?;
     let lock = take_run_lock(&c, id)?;
     let head = read_head(&c, id)?;
@@ -4249,7 +4248,9 @@ fn open_run(svc: &Services, id: &str) -> Result<Opened, Failure> {
     let want = if plan.dest_make.is_empty() {
         plan_id(&plan.dest_id)?
     } else {
-        match chain.last().and_then(|l| l.id.clone()) {
+        // After Undo removed the destination, only its parents can remain to undo.
+        // Never open a replacement at the old name to work on the rows again.
+        match chain.last().filter(|l| !(for_undo && l.made && l.undone)).and_then(|l| l.id.clone()) {
             Some(rec) => rec.as_deref().and_then(parse_id),
             None => return Ok(Opened { c, _lock: lock, head, plan, laid, st, proven: None, prior, chain, key, rec }),
         }
@@ -4275,7 +4276,7 @@ fn open_run(svc: &Services, id: &str) -> Result<Opened, Failure> {
 /// removed, what was copied whole kept (destination folders it made too).
 pub fn discard(svc: &Services, id: &str) -> core::Outcome<J> {
     let r = (|| -> Result<J, Failure> {
-        let o = open_run(svc, id)?;
+        let o = open_run(svc, id, false)?;
         let (c, mut head, plan) = (o.c, o.head, o.plan);
         // Elevated: the state its record keeps.
         let state = trusted_state(&head, o.rec.as_ref()).to_string();
@@ -4350,7 +4351,7 @@ fn undo_dest_chain(svc: &Services, log: &mut Log, plan: &PlanFile, chain: &[Dest
 /// and still that folder (the destination folders it made last); nothing else.
 pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
     let r = (|| -> Result<(J, Option<Failure>), Failure> {
-        let o = open_run(svc, id)?;
+        let o = open_run(svc, id, true)?;
         let (c, mut head, plan, chain) = (o.c, o.head, o.plan, o.chain);
         let mut rec = o.rec;
         // Every rule from the PLAN (re-loaded, digest-checked, the head compared with it); elevated,
@@ -4366,7 +4367,7 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
         }
         let dest_locks = take_dest_locks(&c, &dest_keys(&plan))?;
         let attempt = next_attempt(&c, &head)?;
-        // A destination never made whole: no row wrote there; only its folders made go.
+        // No row work if the destination was never made whole or Undo already removed it.
         let (laid, mut st, cleaned) = match &o.proven {
             Some(p) => clean_only(svc, &c, &head, &plan, o.laid, o.st, p, attempt + 1, o.prior, o.key)?,
             None => (o.laid, o.st, (0, o.prior.refused, 0)),
@@ -4398,7 +4399,7 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
             }
         };
         let mut fold: Option<(PathBuf, FolderH)> = None;
-        // Files first, newest first (none when the destination was never made whole).
+        // Files first, newest first.
         let rows_there = if proven.is_some() { laid.len() } else { 0 };
         for i in (0..rows_there).rev() {
             let Some(p) = &proven else { break };
