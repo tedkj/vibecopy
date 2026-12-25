@@ -3682,6 +3682,15 @@ pub fn precheck_apply(svc: &Services, plan_id: &str, mv: bool) -> Result<(), Fai
     Ok(())
 }
 
+/// Older versions could record a removal before the head showed that Undo had begun.
+/// Never treat the earlier copy result on such a row as proof that the file is still there.
+fn check_undo_before_resume(head: &Head, events: &[Ev]) -> Result<(), Failure> {
+    if matches!(head.state.as_str(), "undone" | "partly_undone") || events.iter().any(|e| matches!(e, Ev::Undone { .. } | Ev::DestUndone { .. })) {
+        return Err(Failure::refused("Undo has already started for that run, so it cannot be resumed.", "undone"));
+    }
+    Ok(())
+}
+
 /// `start resume`'s look: the run (by its id, or the plan's mark) there, resumable, not worked on
 /// now; its id and its plan's. A done run only with `--retry-failed` (`retry`), as resume takes it.
 pub fn precheck_resume(svc: &Services, which: &str, retry: bool) -> Result<(String, String), Failure> {
@@ -3694,7 +3703,15 @@ pub fn precheck_resume(svc: &Services, which: &str, retry: bool) -> Result<(Stri
         return Err(Failure::new("busy", "Another VibeCopy command is working on this run right now, so nothing was done.").with_state("running"));
     }
     match trusted_state(&head, rec.as_ref()) {
-        "running" | "paused" | "partial" => Ok((id, head.plan)),
+        "running" | "paused" | "partial" => {
+            check_undo_before_resume(&head, &[])?;
+            // A cut-short Undo from an older version has a journal beyond the last attempt.
+            if head.mode == "copy" && journal_names(&c, &id)?.last().is_some_and(|(n, _)| *n > head.attempts) {
+                let (events, _) = read_journal_keyed(&c, &id, rec.as_ref().map(|r| &r.key), &|_| {})?;
+                check_undo_before_resume(&head, &events)?;
+            }
+            Ok((id, head.plan))
+        }
         // A move 0.2.5 ended with originals kept: only for --retry-failed, as resume itself.
         "done" => match kept_originals(svc, &c, &head, rec.as_ref())? {
             true if retry => Ok((id, head.plan)),
@@ -4054,6 +4071,7 @@ fn resume_inner(svc: &Services, which: &str, a: &Want, hooks: Hooks) -> Result<c
     appliable(svc, &plan, &comp::own_long(svc))?;
     // The journal first: a source this run's move renamed or emptied away is not missed.
     let (evs, refused) = read_journal_keyed(&c, &id, rec.as_ref().map(|r| &r.key), &*svc.after_read)?;
+    check_undo_before_resume(&head, &evs)?;
     let st = rebuild(laid.len(), &evs, plan.mode == "move");
     if state == "done" && !any_kept_may_pass(&plan.mode, &laid, &st) {
         return Err(Failure::refused("That run is done: nothing is left to do.", "done"));
@@ -4355,6 +4373,15 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
         };
         let proven = o.proven;
         let mut log = Log::keyed(&c, &head.id, attempt, o.key)?;
+        // Persist the direction before removing anything. Undo can continue after a crash,
+        // but Resume must not count files that this attempt already removed.
+        head.state = "partly_undone".into();
+        head.owner = None;
+        head.updated = (svc.now_ms)();
+        if let Some(r) = rec.as_mut() {
+            record_state(svc, &head.id, r, "partly_undone")?;
+        }
+        write_head(&c, &head)?;
         let mut removed = 0u64;
         let mut folders_removed = 0u64;
         let mut left: Vec<J> = Vec::new();
@@ -4473,8 +4500,6 @@ pub fn undo(svc: &Services, id: &str, limit: usize) -> core::Outcome<J> {
         write_head(&c, &head)?;
         if head.state == "undone" {
             forget_run(svc, &head.id);
-        } else if let Some(r) = rec.as_mut() {
-            record_state(svc, &head.id, r, "partly_undone")?;
         }
         let summary = format!("Run {}: {} files and {} folders it made were removed{}.", head.id, removed, folders_removed, if left_total > 0 { format!("; {left_total} left as they are (left_alone says why)") } else { String::new() });
         let j = J::result(
