@@ -38,9 +38,10 @@ pub(crate) struct Form {
     /// This opening's own number (`next_seq`, never used again): a drag's mode goes only to the
     /// dialog it was seen over.
     pub id: u64,
-    pub sources: Vec<PathBuf>,
-    /// The walk of the sources (None while it runs).
-    pub walked: Option<Vec<job::Item>>,
+    /// The dialog owns the scan until Start hands it to the queue.
+    draft: job::Job,
+    /// Space needed by the pending files, unchanged while editing the destination.
+    pending_bytes: u64,
     pub walk_seq: u64,
     walk_ctl: Arc<Control>,
     pub probe: Option<Probe>,
@@ -62,6 +63,17 @@ pub(crate) struct Form {
 impl Form {
     fn typed(&self, text: &str) -> bool {
         self.set.as_deref() != Some(text)
+    }
+
+    fn set_scan(&mut self, items: Option<Vec<job::Item>>) {
+        self.draft.scanned = items.is_some();
+        self.draft.items = items.unwrap_or_default();
+        self.pending_bytes = self.draft.items.iter().filter(|i| !i.dir && i.state == ItemState::Pending).map(|i| i.size).sum();
+    }
+
+    fn into_inputs(mut self) -> (Vec<PathBuf>, Option<Vec<job::Item>>) {
+        let walked = self.draft.scanned.then(|| std::mem::take(&mut self.draft.items));
+        (std::mem::take(&mut self.draft.sources), walked)
     }
 }
 
@@ -115,7 +127,7 @@ fn look(dest: &Path) -> Probe {
 
 /// The dialog's verdict: a line, its kind (0 neutral, 1 ok, 3 warn, 4 error), and whether
 /// Start may go. `typed`: the text was typed, not put there by a pick.
-pub fn check(sources: &[PathBuf], walked: Option<&[job::Item]>, dest_text: &str, typed: bool, mode: Mode, probe: Option<&Probe>) -> (String, i32, bool) {
+pub fn check(sources: &[PathBuf], pending: Option<u64>, dest_text: &str, typed: bool, mode: Mode, probe: Option<&Probe>) -> (String, i32, bool) {
     if dest_text.trim().is_empty() {
         return ("Choose where they go: type a folder, browse, or pick a recent one.".into(), 0, false);
     }
@@ -153,10 +165,9 @@ pub fn check(sources: &[PathBuf], walked: Option<&[job::Item]>, dest_text: &str,
     if mode == Mode::Move && same_drive {
         return (format!("Same drive: the files are moved by renaming them, at once.{made}"), 1, true);
     }
-    let Some(items) = walked else {
+    let Some(bytes) = pending else {
         return (format!("Counting what to copy…{made}"), 0, true);
     };
-    let bytes: u64 = items.iter().filter(|i| !i.dir && i.state == ItemState::Pending).map(|i| i.size).sum();
     let root = paths::shown(&paths::root_of(&dest));
     let across = if mode == Mode::Move { " Each file is copied and compared (size and time; its bytes too with Verify), then removed at the source." } else { "" };
     match probe.free {
@@ -171,32 +182,23 @@ pub fn check(sources: &[PathBuf], walked: Option<&[job::Item]>, dest_text: &str,
 }
 
 /// "12 files, 3 folders from D:\Photos" and the totals line, for the dialog.
-fn sources_lines(sources: &[PathBuf], walked: Option<&[job::Item]>) -> (String, String) {
-    let mut j = job::Job::new(0, sources.to_vec(), PathBuf::new(), Mode::Copy, false, Policy::Ask);
-    if let Some(items) = walked {
-        j.items = items.to_vec();
-        j.scanned = true;
-    }
+fn sources_lines(j: &job::Job) -> (String, String) {
     let t = j.tally();
-    let line = job::title(&j, &t);
-    let sub = match walked {
-        None => "Counting…".to_string(),
-        Some(_) => {
-            let mut s = format!("{} in {}", format::bytes(t.bytes), format::files(t.files));
-            if t.dirs > 0 {
-                s.push_str(&format!(", {}", format::folders(t.dirs)));
-            }
-            let bad: u64 = j.items.iter().filter(|i| i.state.failed()).count() as u64;
-            let links: u64 = j.items.iter().filter(|i| matches!(&i.state, ItemState::Skipped(_))).count() as u64;
-            if bad > 0 {
-                s.push_str(&format!(" · {} cannot be read", format::count(bad)));
-            }
-            if links > 0 {
-                s.push_str(&format!(" · {} skipped (links)", format::count(links)));
-            }
-            s
-        }
-    };
+    let line = job::title(j, &t);
+    if !j.scanned {
+        return (line, "Counting…".to_string());
+    }
+    let mut sub = format!("{} in {}", format::bytes(t.bytes), format::files(t.files));
+    if t.dirs > 0 {
+        sub.push_str(&format!(", {}", format::folders(t.dirs)));
+    }
+    let links = j.items.iter().filter(|i| matches!(&i.state, ItemState::Skipped(_))).count() as u64;
+    if t.failed > 0 {
+        sub.push_str(&format!(" · {} cannot be read", format::count(t.failed)));
+    }
+    if links > 0 {
+        sub.push_str(&format!(" · {} skipped (links)", format::count(links)));
+    }
     (line, sub)
 }
 
@@ -226,7 +228,8 @@ impl App {
         g.set_dest(first.as_str().into());
         // Shown cleaned; a pick takes the stored text (by its index), exactly.
         super::view::sync(&self.view.recent, recent.iter().map(|r| SharedString::from(paths::clean(r))).collect());
-        *self.form.borrow_mut() = Some(Form { id: self.next_seq(), sources: Vec::new(), walked: None, walk_seq: 0, walk_ctl: Arc::new(Control::default()), probe: None, probe_seq: 0, probe_for: None, pick_seq: 0, set: Some(first), refused: None, verify_asked });
+        let draft = job::Job::new(0, Vec::new(), PathBuf::new(), mode, false, Policy::Ask);
+        *self.form.borrow_mut() = Some(Form { id: self.next_seq(), draft, pending_bytes: 0, walk_seq: 0, walk_ctl: Arc::new(Control::default()), probe: None, probe_seq: 0, probe_for: None, pick_seq: 0, set: Some(first), refused: None, verify_asked });
         self.form_add_sources(sources);
         self.ui.set_new_open(true);
         self.form_changed();
@@ -243,13 +246,13 @@ impl App {
             let mut f = self.form.borrow_mut();
             let Some(f) = f.as_mut() else { return };
             // Sorted, not a scan per file: on the UI thread, 5 000 pasted files froze it 20 s.
-            let all = f.sources.drain(..).chain(more.iter().map(|m| paths::short(m))).collect();
-            f.sources = paths::unique(all);
+            let all = f.draft.sources.drain(..).chain(more.iter().map(|m| paths::short(m))).collect();
+            f.draft.sources = paths::unique(all);
             f.walk_ctl.cancel();
             f.walk_ctl = Arc::new(Control::default());
-            f.walked = None;
+            f.set_scan(None);
             f.walk_seq = self.next_seq();
-            (f.walk_seq, f.sources.clone(), f.walk_ctl.clone())
+            (f.walk_seq, f.draft.sources.clone(), f.walk_ctl.clone())
         };
         let (tx, wake) = self.sender();
         let disk = self.env.disk.clone();
@@ -259,7 +262,7 @@ impl App {
             let _ = tx.send(Msg::Counted { seq, items });
             wake();
         });
-        self.form_changed();
+        self.form_sources_changed();
     }
 
     pub(crate) fn form_counted(&self, seq: u64, items: Option<Vec<job::Item>>) {
@@ -269,8 +272,17 @@ impl App {
             if f.walk_seq != seq {
                 return;
             }
-            f.walked = items;
+            f.set_scan(items);
         }
+        self.form_sources_changed();
+    }
+
+    /// Destination edits and probe replies leave the source totals alone.
+    fn form_sources_changed(&self) {
+        let Some((line, sub)) = self.form.borrow().as_ref().map(|f| sources_lines(&f.draft)) else { return };
+        let g = self.ui.global::<NewJob>();
+        g.set_sources_line(line.into());
+        g.set_sources_sub(sub.into());
         self.form_changed();
     }
 
@@ -294,16 +306,14 @@ impl App {
         }
         let f = self.form.borrow();
         let Some(f) = f.as_ref() else { return };
-        let (line, sub) = sources_lines(&f.sources, f.walked.as_deref());
-        g.set_sources_line(line.into());
-        g.set_sources_sub(sub.into());
+        let pending = f.draft.scanned.then_some(f.pending_bytes);
         let (check, kind, ok) = match &f.refused {
             Some((t, why)) if *t == text => (why.clone(), 4, false),
-            _ => check(&f.sources, f.walked.as_deref(), &text, typed, mode, f.probe.as_ref()),
+            _ => check(&f.draft.sources, pending, &text, typed, mode, f.probe.as_ref()),
         };
         g.set_check(check.into());
         g.set_check_kind(kind);
-        g.set_can_start(ok && !f.sources.is_empty());
+        g.set_can_start(ok && !f.draft.sources.is_empty());
     }
 
     fn form_probe(&self, asked: PathBuf, trimmed: Option<PathBuf>) {
@@ -429,9 +439,7 @@ impl App {
             }
             p.policy = policy_index;
         });
-        let walked = f.walked.clone();
-        let sources = f.sources.clone();
-        drop(f);
+        let (sources, walked) = f.into_inputs();
         self.ui.set_new_open(false);
         let id = self.add_job(sources, dest.clone(), mode, verify, policy, walked);
         let title = self.shared(id).map(|s| {
