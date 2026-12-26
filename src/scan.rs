@@ -39,19 +39,35 @@ pub fn distinct(sources: &[PathBuf]) -> Vec<PathBuf> {
     // `paths::within`'s rule: an ancestor ends just before a separator, or (a drive root,
     // `D:\`, the only key that keeps one) just after it.
     let inside = |key: &[u16]| key.iter().enumerate().any(|(k, &u)| u == SEP && (pos(&key[..k]).is_some() || (k < 3 && k + 1 < key.len() && pos(&key[..=k]).is_some())));
-    let keep: Vec<bool> = set.iter().map(|&i| !inside(&keys[i])).collect();
-    let mut taken = vec![false; set.len()];
-    let mut out = Vec::new();
-    for (s, key) in sources.iter().zip(&keys) {
-        if let Some(p) = pos(key)
-            && keep[p]
-            && !taken[p]
+    // Siblings with exactly the same parent search the same prefixes. A root with a
+    // trailing separator has no final name and must be tested separately.
+    let mut keep = Vec::with_capacity(set.len());
+    let mut last_dir: &[u16] = &[];
+    let mut keep_siblings = false;
+    for &i in &set {
+        let key = &keys[i];
+        if let Some(k) = key.iter().rposition(|&u| u == SEP)
+            && k + 1 < key.len()
         {
-            taken[p] = true;
-            out.push(paths::short(s));
+            let dir = &key[..=k];
+            if dir != last_dir {
+                last_dir = dir;
+                keep_siblings = !inside(key);
+            }
+            keep.push(keep_siblings);
+        } else {
+            keep.push(!inside(key));
         }
     }
-    out
+
+    // Equal keys sorted by input index, so dedup kept the first spelling. Restore
+    // input order by that index, without looking up every source again.
+    drop(keys);
+    let mut selected = vec![false; sources.len()];
+    for (i, take) in set.into_iter().zip(keep) {
+        selected[i] = take;
+    }
+    sources.iter().zip(selected).filter(|(_, take)| *take).map(|(s, _)| paths::short(s)).collect()
 }
 
 /// Walk the sources. `found` hears files and bytes so far (every folder); None when the

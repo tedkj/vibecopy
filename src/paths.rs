@@ -3,6 +3,7 @@
 //! always in the `\\?\` form on the disk (no 260-character limit), compared the way the file
 //! system does (case-blind, by Windows' own upper-case table).
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -42,16 +43,22 @@ pub fn long(p: &Path) -> PathBuf {
 
 /// The path as people know it (the `\\?\` prefix taken off again).
 pub fn short(p: &Path) -> PathBuf {
+    short_form(p).into_owned()
+}
+
+fn short_form(p: &Path) -> Cow<'_, Path> {
+    // Only inspect the ASCII prefix. Ordinary paths can be used directly, including
+    // names with a lone surrogate. The verbatim forms still use their exact UTF-16 units.
+    if !p.as_os_str().as_encoded_bytes().starts_with(br"\\?\") {
+        return Cow::Borrowed(p);
+    }
     let w = units(p.as_os_str());
     if w.starts_with(&ascii(r"\\?\UNC\")) {
         let mut o = ascii(r"\\");
         o.extend_from_slice(&w[8..]);
-        return PathBuf::from(OsString::from_wide(&o));
+        return Cow::Owned(PathBuf::from(OsString::from_wide(&o)));
     }
-    if w.starts_with(&ascii(r"\\?\")) {
-        return PathBuf::from(OsString::from_wide(&w[4..]));
-    }
-    p.to_path_buf()
+    Cow::Owned(PathBuf::from(OsString::from_wide(&w[4..])))
 }
 
 /// For the window and reports: the short form, lossy (a lone surrogate shows as U+FFFD), with
@@ -185,7 +192,7 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 /// What paths are compared by (the short form, trailing separators off): made once per path,
 /// then sorted with `cmp_keys`, so thousands of pasted files are de-duplicated in O(n log n).
 pub fn path_key(p: &Path) -> Vec<u16> {
-    trimmed(&short(p))
+    trimmed(&short_form(p))
 }
 
 /// The order of `path_key`s: by units, case-blind with the same table as `same_path`
@@ -239,6 +246,7 @@ pub fn unique(list: Vec<PathBuf>) -> Vec<PathBuf> {
             prev = Some(i);
         }
     }
+    drop(keys);
     list.into_iter().zip(keep).filter_map(|(p, k)| k.then_some(p)).collect()
 }
 
